@@ -13,7 +13,7 @@
 html, body { margin: 0; background: var(--bg); color: var(--ink); }
 body {
   font: 16px/1.5 "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
-  padding: max(16px, env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom));
+  padding: max(16px, env(safe-area-inset-top)) 16px calc(96px + env(safe-area-inset-bottom));
 }
 [hidden] { display: none !important; }
 
@@ -54,17 +54,17 @@ input[type=text], input[type=date] {
 .group.late h2 { color: var(--late); }
 .group.today h2 { color: var(--today); }
 ul { list-style: none; margin: 0; padding: 0; }
-.task {
+.item {
   display: flex; align-items: center; gap: 10px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 4px 6px 4px 12px; margin-bottom: 6px;
 }
-.task input[type=checkbox] { width: 22px; height: 22px; flex: 0 0 auto; accent-color: var(--accent); margin: 0; }
-.task .body {
+.item input[type=checkbox] { width: 22px; height: 22px; flex: 0 0 auto; accent-color: var(--accent); margin: 0; }
+.item .body {
   flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px;
   background: none; border: 0; text-align: left; padding: 10px 6px; min-width: 0;
 }
-.task .title { overflow-wrap: anywhere; }
+.item .title { overflow-wrap: anywhere; }
 .task .due { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .task .due.late { color: var(--late); font-weight: 700; }
 .task .due.today { color: var(--today); font-weight: 700; }
@@ -83,9 +83,90 @@ dialog input { width: 100%; }
 .acts .danger { margin-right: auto; }
 
 #toast {
-  position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: #2b2f39; border: 1px solid #444956; border-radius: 10px; padding: 10px 14px; font-size: 14px;
   opacity: 0; pointer-events: none; transition: opacity .2s; max-width: calc(100% - 32px);
 }
 #toast.show { opacity: 1; }
+button.small { padding: 6px 10px; font-size: 13px; }
+.top { padding-top: 2px; }
+#syncMsg:empty { display: none; }
+
+/* ---------- 下のタブ ---------- */
+.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  display: flex; justify-content: center; gap: 0;
+  background: rgba(22, 24, 29, .96); border-top: 1px solid var(--line);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.tab {
+  flex: 0 1 200px; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  background: none; border: 0; border-radius: 10px; padding: 6px 4px; color: var(--muted); font-size: 11px; font-weight: 700;
+}
+.tab svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tab[aria-current=page] { color: var(--accent); }
+
+/* ---------- 切り替えボタン ---------- */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 6px 12px; font-size: 13px; background: var(--panel); color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed=true] { background: var(--accent); color: #0e1116; font-weight: 700; }
+.seg.wide { display: flex; margin-bottom: 6px; }
+.seg.wide button { flex: 1; padding: 9px; font-size: 14px; }
+
+/* ---------- カレンダー ---------- */
+.calbar { display: flex; align-items: center; gap: 6px; margin: 4px 0 10px; }
+.calbar h2 { font-size: 17px; margin: 0 4px; min-width: 0; white-space: nowrap; }
+.calbar > button:not(.small) { padding: 4px 12px; font-size: 20px; line-height: 1; }
+.calbar .seg { margin-left: auto; }
+
+.month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.wd { text-align: center; font-size: 12px; color: var(--muted); padding: 2px 0 4px; }
+.sun { color: var(--late); }
+.sat { color: var(--accent); }
+.cell {
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+  min-height: 74px; padding: 3px 2px; border-radius: 8px; border: 1px solid transparent;
+  background: var(--panel); text-align: left; overflow: hidden; color: var(--ink);
+}
+.cell .num { font-size: 13px; text-align: center; line-height: 1.6; }
+.cell.sun .num { color: var(--late); }
+.cell.sat .num { color: var(--accent); }
+.cell.other { opacity: .4; }
+.cell.today .num { background: var(--accent); color: #0e1116; border-radius: 999px; font-weight: 700; align-self: center; min-width: 22px; }
+.cell.sel { border-color: var(--accent); }
+.chip {
+  display: block; font-size: 10px; line-height: 1.5; padding: 0 3px; border-radius: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chip.ev { background: rgba(110, 168, 255, .22); color: #cfe0ff; }
+.chip.tk { background: rgba(242, 193, 78, .18); color: #f6dc9b; }
+.chip.tk.done { opacity: .5; text-decoration: line-through; }
+.more { font-size: 10px; color: var(--muted); text-align: center; }
+
+.daypanel { margin-top: 16px; }
+.dhead { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.dhead h2 { font-size: 16px; margin: 0 auto 0 0; }
+.item.event .body { justify-content: flex-start; }
+.item .time { font-size: 13px; color: var(--accent); font-weight: 700; white-space: nowrap; min-width: 84px; }
+.item.event { padding-left: 6px; border-left: 3px solid var(--accent); }
+.daypanel .item .due, .week .item .due { display: none; }
+li.none { color: var(--muted); font-size: 13px; padding: 6px 4px; }
+
+.week .wrow { margin-bottom: 12px; }
+.week .whead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.week .wdate { font-weight: 700; font-size: 14px; }
+.week .wrow.today .wdate::after { content: "今日"; margin-left: 8px; font-size: 11px; background: var(--accent); color: #0e1116; padding: 1px 6px; border-radius: 999px; }
+
+/* ---------- ダイアログ ---------- */
+label.check { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; margin-top: 12px; }
+label.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.timerow { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.timerow input { flex: 1; width: auto; font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
+
+@media (max-width: 380px) {
+  .calbar h2 { font-size: 15px; }
+  .cell { min-height: 64px; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -23,35 +23,78 @@
 </section>
 
 <!-- ログイン後の画面 -->
-<main id="app" class="wrap" hidden>
-  <header class="top">
-    <h1>タスク</h1>
+<div id="app" hidden>
+  <header class="top wrap">
+    <h1 id="viewTitle">タスク</h1>
     <div class="me">
       <span id="who"></span>
       <button id="logout" class="link" type="button">ログアウト</button>
     </div>
   </header>
+  <p id="syncMsg" class="msg wrap" role="status"></p>
 
-  <form id="addForm" class="add">
-    <input id="newTitle" type="text" maxlength="100" placeholder="やること（例：レポート提出）" aria-label="やること" autocomplete="off" required>
-    <input id="newDue" type="date" aria-label="期限（なくてもOK）">
-    <button type="submit" class="primary">追加</button>
-  </form>
+  <!-- タスク画面 -->
+  <main id="tasksView" class="wrap view">
+    <form id="addForm" class="add">
+      <input id="newTitle" type="text" maxlength="100" placeholder="やること（例：レポート提出）" aria-label="やること" autocomplete="off" required>
+      <input id="newDue" type="date" aria-label="期限（なくてもOK）">
+      <button type="submit" class="primary">追加</button>
+    </form>
+    <div id="lists"></div>
+  </main>
 
-  <p id="syncMsg" class="msg" role="status"></p>
-  <div id="lists"></div>
-</main>
+  <!-- カレンダー画面 -->
+  <main id="calView" class="wrap view" hidden>
+    <div class="calbar">
+      <button id="calPrev" type="button" aria-label="前へ">‹</button>
+      <h2 id="calLabel"></h2>
+      <button id="calNext" type="button" aria-label="次へ">›</button>
+      <button id="calToday" type="button" class="small">今日</button>
+      <div class="seg" role="group" aria-label="表示の切り替え">
+        <button id="modeMonth" type="button" aria-pressed="true">月</button>
+        <button id="modeWeek" type="button" aria-pressed="false">週</button>
+      </div>
+    </div>
+    <div id="calGrid"></div>
+    <section id="dayPanel" class="daypanel"></section>
+  </main>
 
-<dialog id="editDialog">
-  <form id="editForm" method="dialog">
-    <h2>タスクを編集</h2>
-    <label for="editTitle">やること</label>
-    <input id="editTitle" type="text" maxlength="100" required>
-    <label for="editDue">期限（空欄なら期限なし）</label>
-    <input id="editDue" type="date">
+  <!-- 下のタブ -->
+  <nav class="tabbar" aria-label="画面の切り替え">
+    <button id="tabTasks" type="button" class="tab" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>
+      <span>タスク</span>
+    </button>
+    <button id="tabCal" type="button" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+      <span>カレンダー</span>
+    </button>
+  </nav>
+</div>
+
+<!-- 追加・編集ダイアログ（予定とタスク共通） -->
+<dialog id="itemDialog">
+  <form id="itemForm" method="dialog">
+    <h2 id="itemHead">追加</h2>
+    <div id="kindSeg" class="seg wide" role="group" aria-label="種類">
+      <button id="kindEvent" type="button" aria-pressed="true">予定</button>
+      <button id="kindTask" type="button" aria-pressed="false">タスク</button>
+    </div>
+    <label for="itemTitle" id="itemTitleLabel">タイトル</label>
+    <input id="itemTitle" type="text" maxlength="100" required autocomplete="off">
+    <label for="itemDate" id="itemDateLabel">日付</label>
+    <input id="itemDate" type="date">
+    <div id="timeBox">
+      <label class="check"><input id="itemAllDay" type="checkbox"> 終日</label>
+      <div id="timeRow" class="timerow">
+        <input id="itemStart" type="time" aria-label="開始時刻">
+        <span>〜</span>
+        <input id="itemEnd" type="time" aria-label="終了時刻">
+      </div>
+    </div>
     <div class="acts">
-      <button id="editDelete" type="button" class="danger">削除</button>
-      <button id="editCancel" type="button">キャンセル</button>
+      <button id="itemDelete" type="button" class="danger">削除</button>
+      <button id="itemCancel" type="button">キャンセル</button>
       <button type="submit" class="primary">保存</button>
     </div>
   </form>
