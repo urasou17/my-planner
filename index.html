@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>my-planner</title>
+<meta name="theme-color" content="#16181d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="my-planner">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ログイン前の画面 -->
+<section id="landing" class="landing" hidden>
+  <h1>my-planner</h1>
+  <p>自分専用のタスク管理。スマホとPCで同じ内容が見られます。</p>
+  <button id="login" class="primary" type="button">Googleでログイン</button>
+  <p id="loginMsg" class="msg" role="alert"></p>
+</section>
+
+<!-- ログイン後の画面 -->
+<main id="app" class="wrap" hidden>
+  <header class="top">
+    <h1>タスク</h1>
+    <div class="me">
+      <span id="who"></span>
+      <button id="logout" class="link" type="button">ログアウト</button>
+    </div>
+  </header>
+
+  <form id="addForm" class="add">
+    <input id="newTitle" type="text" maxlength="100" placeholder="やること（例：レポート提出）" aria-label="やること" autocomplete="off" required>
+    <input id="newDue" type="date" aria-label="期限（なくてもOK）">
+    <button type="submit" class="primary">追加</button>
+  </form>
+
+  <p id="syncMsg" class="msg" role="status"></p>
+  <div id="lists"></div>
+</main>
+
+<dialog id="editDialog">
+  <form id="editForm" method="dialog">
+    <h2>タスクを編集</h2>
+    <label for="editTitle">やること</label>
+    <input id="editTitle" type="text" maxlength="100" required>
+    <label for="editDue">期限（空欄なら期限なし）</label>
+    <input id="editDue" type="date">
+    <div class="acts">
+      <button id="editDelete" type="button" class="danger">削除</button>
+      <button id="editCancel" type="button">キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

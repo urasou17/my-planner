@@ -1,27 +1,16 @@
-# Claude Code スターターセット
+# my-planner
 
-Claude Code に「できるだけ任せて」作るための共通設定です。
+自分専用のスケジュール・タスク管理アプリです。Googleアカウントでログインすると、スマホとPCで同じ内容を見られます。
 
-## 中身
-- `.claude/CLAUDE.md` … 指示書（日本語で説明、作業前に確認、安全ルールなど）
-- `.claude/skills/new-project/` … 新しく作り始めるときの手順
-- `.claude/skills/finish-task/` … 作業の仕上げ（確認・安全チェック・コミット）の手順
+- 公開URL: https://urasou17.github.io/my-planner/
+- できること: タスクの追加・完了・編集・削除、期限ごとの自動仕分け（期限切れ／今日／これから／期限なし／完了）
 
-## 使い方1：このリポジトリをひな形にする（おすすめ）
-1. このリポジトリのページで「Use this template」→「Create a new repository」を押す。
-2. 新しいリポジトリの名前を決めて作成する。
-3. 作ったリポジトリを Claude で使えるようにする（GitHub の Settings → Applications → Claude → Configure → Repository access に追加）。
-4. Claude Code でそのリポジトリを開き、「〇〇を作りたい」と言う。
+## スマホのホーム画面に追加する
+- iPhone（Safari）: 共有ボタン →「ホーム画面に追加」
+- Android（Chrome）: メニュー（︙）→「ホーム画面に追加」
 
-※「Use this template」ボタンが出ないときは、このリポジトリの Settings → General で「Template repository」にチェックを入れる。
-
-## 使い方2：パソコンの Claude Code 全体に入れる
-Claude Code に次のように頼む：
-> このリポジトリの `.claude` の中身を、私のホームフォルダの `~/.claude/` にコピーして。すでにファイルがある場合は上書きせず、先に教えて。
-
-こうすると、どのフォルダで作業しても設定が効くようになります。
-
-## 普段の言い方
-- 作り始めるとき：「〇〇を作りたい」
-- 1つできたとき：「確認してコミットして」
-- AIが同じ失敗をしたとき：「今の失敗をCLAUDE.mdに追加して」
+## Firebase の設定（最初に1回だけ）
+1. **Googleログインを有効にする**: Firebase コンソール → 構築 → Authentication →「始める」→ ログイン方法で「Google」を選び、有効にして保存
+2. **公開URLを許可する**: Authentication →「設定」→「承認済みドメイン」→「ドメインを追加」で `urasou17.github.io` を追加
+3. **データベースを作る**: 構築 → Firestore Database →「データベースを作成」→ 場所は `asia-northeast1（東京）`、「本番環境モード」で作成
+4. **アクセス制限を設定する**: Firestore Database の「ルール」タブに、このリポジトリの `firestore.rules` の中身を貼り付けて「公開」
