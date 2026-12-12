@@ -149,15 +149,14 @@ function showView(v) {
   store.set("planner.view", v);
   $("#tasksView").hidden = v !== "tasks";
   $("#calView").hidden = v !== "cal";
-  $("#viewTitle").textContent = v === "tasks" ? "タスク" : "カレンダー";
-  for (const [id, key] of [["#tabTasks", "tasks"], ["#tabCal", "cal"]]) {
+  $("#viewTitle").textContent = v === "tasks" ? "タスク" : "カレンダー";  for (const [id, key] of [["#tabTasks", "tasks"], ["#tabCal", "cal"]]) {
     if (key === v) $(id).setAttribute("aria-current", "page");
     else $(id).removeAttribute("aria-current");
   }
   window.scrollTo(0, 0);
 }
-$("#tabTasks").onclick = () => showView("tasks");
-$("#tabCal").onclick = () => showView("cal");
+$("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
+$("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
 showView(view);
 
 // ---------- タスク ----------
@@ -246,6 +245,8 @@ function renderTasks() {
 
 // ---------- カレンダー ----------
 let calMode = store.get("planner.calMode") === "week" ? "week" : "month";
+// 週表示の始まり方：today＝今日から7日間（初期状態）、sun＝日曜〜土曜
+let weekFrom = store.get("planner.weekFrom") === "sun" ? "sun" : "today";
 let selected = ymd(new Date()); // 選んでいる日
 let cursor = new Date();        // 表示している月・週の基準日
 cursor.setHours(0, 0, 0, 0);
@@ -265,6 +266,7 @@ function renderCalendar() {
   const today = ymd(new Date());
   $("#modeMonth").setAttribute("aria-pressed", String(calMode === "month"));
   $("#modeWeek").setAttribute("aria-pressed", String(calMode === "week"));
+  syncWeekFromBtn();
   const grid = $("#calGrid");
   grid.textContent = "";
 
@@ -301,7 +303,7 @@ function renderCalendar() {
     renderDayPanel();
     $("#dayPanel").hidden = false;
   } else {
-    const start = addDays(cursor, -cursor.getDay());
+    const start = weekFrom === "today" ? new Date(cursor) : addDays(cursor, -cursor.getDay());
     const end = addDays(start, 6);
     $("#calLabel").textContent = `${start.getMonth() + 1}/${start.getDate()}〜${end.getMonth() + 1}/${end.getDate()}`;
     grid.className = "week";
@@ -310,7 +312,8 @@ function renderCalendar() {
       const key = ymd(d);
       const row = el("section", "wrow" + (key === today ? " today" : ""));
       const head = el("div", "whead");
-      const lab = el("span", "wdate" + (i === 0 ? " sun" : i === 6 ? " sat" : ""), `${d.getMonth() + 1}/${d.getDate()}(${WEEK[i]})`);
+      const wd = d.getDay();
+      const lab = el("span", "wdate" + (wd === 0 ? " sun" : wd === 6 ? " sat" : ""), `${d.getMonth() + 1}/${d.getDate()}(${WEEK[wd]})`);
       const add = el("button", "small", "＋");
       add.type = "button";
       add.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日に追加`);
@@ -387,6 +390,25 @@ function setMode(m) {
 }
 $("#modeMonth").onclick = () => setMode("month");
 $("#modeWeek").onclick = () => setMode("week");
+
+// 「今日から」ボタン（カレンダー画面の週表示のときだけ見出しの右に出す）
+function syncWeekFromBtn() {
+  const b = $("#weekFrom");
+  b.hidden = !(view === "cal" && calMode === "week");
+  b.setAttribute("aria-pressed", String(weekFrom === "today"));
+  b.setAttribute("aria-label", weekFrom === "today" ? "今日から7日間を表示中（押すと日曜始まりに切り替え）" : "日曜始まりで表示中（押すと今日から7日間に切り替え）");
+}
+$("#weekFrom").onclick = () => {
+  weekFrom = weekFrom === "today" ? "sun" : "today";
+  store.set("planner.weekFrom", weekFrom);
+  if (weekFrom === "today") {
+    cursor = new Date();
+    cursor.setHours(0, 0, 0, 0);
+    selected = ymd(cursor);
+  }
+  renderCalendar();
+};
+syncWeekFromBtn();
 
 // ---------- 追加・編集ダイアログ（予定とタスク共通） ----------
 let dlg = { kind: "event", id: null };

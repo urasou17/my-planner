@@ -40,7 +40,10 @@ input[type=text], input[type=date] {
 
 .wrap { max-width: 640px; margin: 0 auto; }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.top h1 { font-size: 22px; margin: 0; }
+.top h1 { font-size: 22px; margin: 0; white-space: nowrap; }
+.ttl { display: flex; align-items: center; gap: 10px; min-width: 0; }
+button.toggle { padding: 5px 10px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+button.toggle[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #0e1116; font-weight: 700; }
 .me { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; min-width: 0; }
 #who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
 
