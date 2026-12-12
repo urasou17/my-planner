@@ -24,7 +24,7 @@ const firebaseConfig = {
 };
 
 // 通知用の公開鍵（Firebase コンソール →「Cloud Messaging」→「ウェブプッシュ証明書」。公開して問題ない値）
-const VAPID_KEY = "";
+const VAPID_KEY = "BB6TDOwBOx63eo8Y8meTG0rmc805lNsCJ5wz61mSWp4e5qGtkEMCWOU10gQAPf3oZlCwifrC5x0PzCIRzBCCxUk";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
