@@ -80,20 +80,32 @@ function atOf(day, time) {
 }
 // 繰り返し
 const REPEAT = { daily: "毎日", weekdays: "平日", weekly: "毎週", monthly: "毎月" };
+const WD_ORDER = [1, 2, 3, 4, 5, 6, 0]; // 月曜から並べる
 function repeatLabel(t) {
   if (!t.repeat || !REPEAT[t.repeat]) return "";
-  if (t.repeat === "weekly" && t.due) return `毎週${WEEK[parseYmd(t.due).getDay()]}曜`;
+  if (t.repeat === "weekly") {
+    const days = Array.isArray(t.repeatDays) && t.repeatDays.length ? t.repeatDays : t.due ? [parseYmd(t.due).getDay()] : [];
+    const every = t.repeatEvery > 1 ? `${t.repeatEvery}週ごと` : "毎週";
+    return days.length ? `${every} ${WD_ORDER.filter((w) => days.includes(w)).map((w) => WEEK[w]).join("・")}` : every;
+  }
   if (t.repeat === "monthly" && t.due) return `毎月${t.repeatDom || parseYmd(t.due).getDate()}日`;
   return REPEAT[t.repeat];
 }
 // 次の回の期限（もう過ぎた日は飛ばして、今日以降にする）
-function nextDue(due, repeat, dom) {
+const weekStart = (d) => addDays(d, -d.getDay()); // その週の日曜
+function nextDue(due, t) {
   const today = ymd(new Date());
+  const repeat = t.repeat, dom = t.repeatDom;
   let d = parseYmd(due);
+  // 毎週：選んだ曜日（なければ期限の曜日）で、◯週ごとの週だけ
+  const days = Array.isArray(t.repeatDays) && t.repeatDays.length ? t.repeatDays : [d.getDay()];
+  const every = t.repeatEvery > 1 ? t.repeatEvery : 1;
+  const anchor = weekStart(parseYmd(t.repeatAnchor || due));
+  const okWeek = (x) => Math.round((weekStart(x) - anchor) / (7 * 86400000)) % every === 0;
   const step = () => {
     if (repeat === "daily") d = addDays(d, 1);
     else if (repeat === "weekdays") { do d = addDays(d, 1); while (d.getDay() === 0 || d.getDay() === 6); }
-    else if (repeat === "weekly") d = addDays(d, 7);
+    else if (repeat === "weekly") { do d = addDays(d, 1); while (!(days.includes(d.getDay()) && okWeek(d))); }
     else {
       // 毎月：同じ日。その月にない日（31日など）は月末
       const y = d.getFullYear(), m = d.getMonth() + 1;
@@ -275,6 +287,7 @@ function renderAll() {
 const VIEWS = {
   tasks: { main: "#tasksView", tab: "#tabTasks", title: "タスク" },
   sched: { main: "#schedView", tab: "#tabSched", title: "スケジュール" },
+  add: { main: "#addView", tab: "#tabAdd", title: "追加" },
   cal: { main: "#calView", tab: "#tabCal", title: "カレンダー" },
   memo: { main: "#memoView", tab: "#tabMemo", title: "メモ" }
 };
@@ -292,25 +305,12 @@ function showView(v) {
 }
 $("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
 $("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); scrolledDay = null; renderSchedule(); };
+$("#tabAdd").onclick = () => { showView("add"); syncWeekFromBtn(); openAdd(addKind); };
 $("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
 $("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
 showView(view);
 
 // ---------- タスク ----------
-$("#addForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const title = $("#newTitle").value.trim().slice(0, 100);
-  if (!title || !tasksCol) return;
-  const dueTime = $("#newTime").value || null;
-  // 時刻だけ入れたときは今日の締め切りにする
-  const due = $("#newDue").value || (dueTime ? ymd(new Date()) : null);
-  addDoc(tasksCol, {
-    title, due, dueTime, notify: true, at: atOf(due, dueTime), done: false, createdAt: serverTimestamp()
-  }).catch(saveError);
-  $("#newTitle").value = "";
-  $("#newTime").value = "";
-  $("#newTitle").focus();
-});
 
 function toggleDone(id) {
   const t = tasks.get(id);
@@ -319,12 +319,13 @@ function toggleDone(id) {
     const upd = { done: true, doneAt: serverTimestamp() };
     // 繰り返しタスクは、完了したら次の回を作る
     if (t.repeat && REPEAT[t.repeat] && t.due && !t.nextId) {
-      const due = nextDue(t.due, t.repeat, t.repeatDom);
+      const due = nextDue(t.due, t);
       const next = doc(tasksCol);
       upd.nextId = next.id;
       setDoc(next, {
         title: t.title, due, dueTime: t.dueTime || null, notify: t.notify !== false,
         at: atOf(due, t.dueTime), repeat: t.repeat, repeatDom: t.repeatDom || null,
+        repeatDays: t.repeatDays || null, repeatEvery: t.repeatEvery || null, repeatAnchor: t.repeatAnchor || null,
         done: false, createdAt: serverTimestamp()
       }).catch(saveError);
       toast(`次の回（${dueLabel(due)}）を追加しました`);
@@ -349,7 +350,7 @@ function taskRow(id, t, today) {
   check.onchange = () => toggleDone(id);
   const body = el("button", "body");
   body.type = "button";
-  body.setAttribute("aria-label", `「${t.title}」を編集`);
+  body.setAttribute("aria-label", `「${t.title}」（長押しで編集・削除）`);
   body.append(el("span", "title", t.title || ""));
   if (t.due) {
     const cls = !t.done && t.due < today ? "due late" : t.due === today ? "due today" : "due";
@@ -357,7 +358,7 @@ function taskRow(id, t, today) {
   }
   if (t.dueTime) body.append(el("span", "dtime", `${t.dueTime}まで`)); // カレンダーの一覧用
   if (repeatLabel(t)) body.append(el("span", "rep", `↻ ${repeatLabel(t)}`));
-  body.onclick = () => openDialog("task", id);
+  longPress(body, () => itemMenu("task", id));
   li.append(check, body);
   return li;
 }
@@ -481,11 +482,7 @@ function renderCalendar() {
       lab.type = "button";
       lab.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日の1日の予定を見る`);
       lab.onclick = () => openDay(key);
-      const add = el("button", "small", "＋");
-      add.type = "button";
-      add.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日に追加`);
-      add.onclick = () => openDialog("event", null, key);
-      head.append(lab, add);
+      head.append(lab);
       row.append(head, dayList(key, today));
       grid.append(row);
     }
@@ -500,9 +497,9 @@ function dayList(day, today) {
     const li = el("li", "item event");
     const body = el("button", "body");
     body.type = "button";
-    body.setAttribute("aria-label", `予定「${e.title}」を編集`);
+    body.setAttribute("aria-label", `予定「${e.title}」（長押しで編集・削除）`);
     body.append(el("span", "time", timeLabel(e)), el("span", "title", e.title || ""));
-    body.onclick = () => openDialog("event", id);
+    longPress(body, () => itemMenu("event", id));
     li.append(body);
     ul.append(li);
   }
@@ -550,13 +547,6 @@ function renderDay(grid, today, key) {
 
   const head = el("div", "dhead");
   head.append(el("h2", null, key === today ? "今日の予定" : `${d.getMonth() + 1}月${d.getDate()}日の予定`));
-  const addEv = el("button", "primary small", "＋ 予定");
-  addEv.type = "button";
-  addEv.onclick = () => openDialog("event", null, key);
-  const addTk = el("button", "small", "＋ タスク");
-  addTk.type = "button";
-  addTk.onclick = () => openDialog("task", null, key);
-  head.append(addEv, addTk);
 
   // 終日の予定と、時刻のないタスク
   const allDay = el("div", "allday");
@@ -565,15 +555,15 @@ function renderDay(grid, today, key) {
   for (const [id, e] of evs.filter(([, e]) => !e.start)) {
     const b = el("button", "achip ev", e.title || "");
     b.type = "button";
-    b.setAttribute("aria-label", `終日の予定「${e.title}」を編集`);
-    b.onclick = () => openDialog("event", id);
+    b.setAttribute("aria-label", `終日の予定「${e.title}」（長押しで編集・削除）`);
+    longPress(b, () => itemMenu("event", id));
     allList.append(b);
   }
   for (const [id, t] of tks.filter(([, t]) => !t.dueTime)) {
     const b = el("button", "achip tk" + (t.done ? " done" : ""), t.title || "");
     b.type = "button";
-    b.setAttribute("aria-label", `タスク「${t.title}」を編集`);
-    b.onclick = () => openDialog("task", id);
+    b.setAttribute("aria-label", `タスク「${t.title}」（長押しで編集・削除）`);
+    longPress(b, () => itemMenu("task", id));
     allList.append(b);
   }
   if (!allList.children.length) allList.append(el("span", "anone", "なし"));
@@ -583,12 +573,9 @@ function renderDay(grid, today, key) {
   const tl = el("div", "tl");
   tl.style.height = `${24 * HOUR_PX}px`;
   for (let h = 0; h < 24; h++) {
-    const slot = el("button", "slot");
-    slot.type = "button";
+    const slot = el("div", "slot");
     slot.style.top = `${h * HOUR_PX}px`;
     slot.style.height = `${HOUR_PX}px`;
-    slot.setAttribute("aria-label", `${h}時に予定を追加`);
-    slot.onclick = () => openDialog("event", null, key, `${pad2(h)}:00`);
     slot.append(el("span", "hlabel", `${h}:00`));
     tl.append(slot);
   }
@@ -627,10 +614,10 @@ function renderDay(grid, today, key) {
     b.style.left = `calc(var(--gut) + (100% - var(--gut)) * ${x.col} / ${x.n})`;
     b.style.width = `calc((100% - var(--gut)) / ${x.n} - 3px)`;
     const when = isEv ? timeLabel(x.it) : `${x.it.dueTime} 締切`;
-    b.setAttribute("aria-label", `${when} ${x.it.title || ""}を編集`);
+    b.setAttribute("aria-label", `${when} ${x.it.title || ""}（長押しで編集・削除）`);
     b.append(el("span", "btime", when), el("span", "btitle", x.it.title || ""));
     if (x.e - x.s < 45) b.classList.add("short"); // 短い予定は1行で表示
-    b.onclick = () => openDialog(isEv ? "event" : "task", x.id);
+    longPress(b, () => itemMenu(isEv ? "event" : "task", x.id));
     tl.append(b);
   }
 
@@ -706,14 +693,13 @@ $("#weekFrom").onclick = () => {
 };
 syncWeekFromBtn();
 
-// ---------- 追加・編集ダイアログ（予定とタスク共通） ----------
-let dlg = { kind: "event", id: null };
+// ---------- タスク・予定のフォーム（追加画面と編集ダイアログで共通） ----------
+// mode: "add"（追加画面の中）または "edit"（編集ダイアログ）
+let dlg = { kind: "task", id: null, mode: "add" };
 
 function setKind(kind) {
   dlg.kind = kind;
   const isEv = kind === "event";
-  $("#kindEvent").setAttribute("aria-pressed", String(isEv));
-  $("#kindTask").setAttribute("aria-pressed", String(!isEv));
   $("#itemTitleLabel").textContent = isEv ? "予定" : "やること";
   $("#itemTitle").placeholder = isEv ? "例：ゼミ" : "例：レポート提出";
   $("#itemDateLabel").textContent = isEv ? "日付" : "期限（空欄なら期限なし）";
@@ -727,24 +713,37 @@ $("#itemAllDay").onchange = syncAllDay;
 // 時刻がないと通知できないので、そのときは切り替えを押せなくする
 function syncNotifyHint() {
   const isEv = dlg.kind === "event";
-  const hasTime = !!$("#itemDate").value && (isEv
-    ? !$("#itemAllDay").checked && !!$("#itemStart").value
-    : !!$("#itemDueTime").value);
+  const hasTime = !!(isEv
+    ? $("#itemDate").value && !$("#itemAllDay").checked && $("#itemStart").value
+    : $("#itemDueTime").value); // タスクは時刻だけでもOK（日付は今日になる）
   $("#itemNotify").disabled = !hasTime;
-  $("#notifyHint").textContent = hasTime ? "" : isEv ? "開始時刻を入れると通知できます" : "期限の日付と時刻を入れると通知できます";
+  $("#notifyHint").textContent = hasTime ? "" : isEv ? "開始時刻を入れると通知できます" : "締め切り時刻を入れると通知できます";
 }
 for (const id of ["#itemDate", "#itemDueTime", "#itemStart"]) $(id).addEventListener("input", syncNotifyHint);
-$("#kindEvent").onclick = () => setKind("event");
-$("#kindTask").onclick = () => setKind("task");
 
-function openDialog(kind, id, presetDate, presetStart) {
-  dlg = { kind, id };
-  setKind(kind);
-  $("#kindSeg").hidden = !!id; // 編集のときは種類を変えられない
-  $("#itemDelete").hidden = !id;
+// 毎週の曜日・間隔
+const wdButtons = [...document.querySelectorAll("#weeklyBox [data-wd]")];
+function selectedDays() { return wdButtons.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => Number(b.dataset.wd)).sort(); }
+function setDays(days) { for (const b of wdButtons) b.setAttribute("aria-pressed", String(days.includes(Number(b.dataset.wd)))); }
+for (const b of wdButtons) b.onclick = () => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+function syncRepeat() {
+  const weekly = $("#itemRepeat").value === "weekly";
+  $("#weeklyBox").hidden = !weekly;
+  if (weekly && !selectedDays().length) {
+    // はじめて「毎週」を選んだときは、期限の曜日（なければ今日の曜日）を選んでおく
+    setDays([($("#itemDate").value ? parseYmd($("#itemDate").value) : new Date()).getDay()]);
+  }
+}
+$("#itemRepeat").onchange = syncRepeat;
+
+function fillItemForm(kind, id, presetDate) {
   const isEv = kind === "event";
   const data = id ? (isEv ? events.get(id) : tasks.get(id)) : null;
-  $("#itemHead").textContent = id ? (isEv ? "予定を編集" : "タスクを編集") : "追加";
+  setKind(kind);
+  $("#itemHead").textContent = isEv ? "予定を編集" : "タスクを編集";
+  $("#itemHead").hidden = dlg.mode === "add";
+  $("#itemDelete").hidden = !id;
+  $("#itemCancel").hidden = dlg.mode === "add";
   $("#itemTitle").value = data ? data.title || "" : "";
   $("#itemDate").value = data ? (isEv ? data.date : data.due) || "" : presetDate || "";
   $("#itemAllDay").checked = data && isEv ? !data.start : false;
@@ -752,23 +751,26 @@ function openDialog(kind, id, presetDate, presetStart) {
   $("#itemEnd").value = data && isEv ? data.end || "" : "";
   $("#itemDueTime").value = data && !isEv ? data.dueTime || "" : "";
   $("#itemRepeat").value = data && !isEv && REPEAT[data.repeat] ? data.repeat : "";
-  if (!data && presetStart) {
-    // 1日の画面で時間の目盛りを押したときは、その時刻から1時間の予定にする
-    $("#itemStart").value = presetStart;
-    const h = toMin(presetStart) / 60;
-    $("#itemEnd").value = h >= 23 ? "23:59" : `${pad2(h + 1)}:00`;
-  }
+  setDays(data && Array.isArray(data.repeatDays) ? data.repeatDays : []);
+  $("#itemEvery").value = String(data && data.repeatEvery ? data.repeatEvery : 1);
   $("#itemNotify").checked = data ? data.notify !== false : true;
+  syncRepeat();
   syncAllDay();
+}
+
+// 編集ダイアログを開く（長押しメニューから）
+function openDialog(kind, id) {
+  dlg = { kind, id, mode: "edit" };
+  $("#itemDialog").append($("#itemForm"));
+  fillItemForm(kind, id);
   $("#itemDialog").showModal();
-  if (!id) $("#itemTitle").focus();
 }
 
 $("#itemForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const title = $("#itemTitle").value.trim().slice(0, 100);
   if (!title) return;
-  const date = $("#itemDate").value || null;
+  let date = $("#itemDate").value || null;
   if (dlg.kind === "event") {
     if (!date) { toast("日付を入れてください"); return; }
     const allDay = $("#itemAllDay").checked;
@@ -781,195 +783,216 @@ $("#itemForm").addEventListener("submit", (e) => {
     if (dlg.id) updateDoc(doc(eventsCol, dlg.id), data).catch(saveError);
     else addDoc(eventsCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
   } else {
-    const dueTime = date ? $("#itemDueTime").value || null : null;
+    const dueTime = $("#itemDueTime").value || null;
+    if (!date && dueTime) date = ymd(new Date()); // 時刻だけ入れたときは今日の締め切り
     const repeat = $("#itemRepeat").value || null;
     if (repeat && !date) { toast("繰り返すときは、期限の日付を入れてください"); return; }
+    const days = repeat === "weekly" ? selectedDays() : [];
+    if (repeat === "weekly" && !days.length) { toast("繰り返す曜日を選んでください"); return; }
+    const every = repeat === "weekly" ? Number($("#itemEvery").value) || 1 : 1;
     const old = dlg.id ? tasks.get(dlg.id) : null;
     const repeatDom = repeat === "monthly"
       ? (old && old.repeatDom && old.due === date ? old.repeatDom : parseYmd(date).getDate())
       : null;
-    const data = { title, due: date, dueTime, notify: $("#itemNotify").checked, at: atOf(date, dueTime), repeat, repeatDom };
+    const data = {
+      title, due: date, dueTime, notify: $("#itemNotify").checked, at: atOf(date, dueTime),
+      repeat, repeatDom,
+      repeatDays: repeat === "weekly" ? days : null,
+      repeatEvery: repeat === "weekly" ? every : null,
+      // 2週ごとなどの数え始め（この週を1回目とする）
+      repeatAnchor: repeat === "weekly" ? (old && old.repeatAnchor && old.repeatEvery === every ? old.repeatAnchor : date) : null
+    };
     if (dlg.id) updateDoc(doc(tasksCol, dlg.id), data).catch(saveError);
     else addDoc(tasksCol, { ...data, done: false, createdAt: serverTimestamp() }).catch(saveError);
   }
-  $("#itemDialog").close();
+  if (dlg.mode === "add") {
+    toast(`${dlg.kind === "event" ? "予定" : "タスク"}を追加しました`);
+    fillItemForm(dlg.kind, null, dlg.kind === "event" ? date : "");
+    $("#itemTitle").focus();
+  } else {
+    $("#itemDialog").close();
+  }
 });
 $("#itemCancel").onclick = () => $("#itemDialog").close();
+function deleteItem(kind, id) {
+  const what = kind === "event" ? "予定" : "タスク";
+  if (!confirm(`この${what}を削除しますか？（元に戻せません）`)) return false;
+  deleteDoc(doc(kind === "event" ? eventsCol : tasksCol, id)).catch(saveError);
+  return true;
+}
 $("#itemDelete").onclick = () => {
-  if (!dlg.id) return;
-  const what = dlg.kind === "event" ? "予定" : "タスク";
-  if (!confirm(`この${what}を削除しますか？（元に戻せません）`)) return;
-  deleteDoc(doc(dlg.kind === "event" ? eventsCol : tasksCol, dlg.id)).catch(saveError);
-  $("#itemDialog").close();
+  if (dlg.id && deleteItem(dlg.kind, dlg.id)) $("#itemDialog").close();
 };
 
-// ---------- メモ・サブスク ----------
+// ---------- メモ ----------
 const yen = (n) => `¥${Math.round(Number(n) || 0).toLocaleString("ja-JP")}`;
-const REMIND = { 0: "当日", 1: "1日前", 3: "3日前", 7: "1週間前" };
-// サブスクの次の支払日（毎月は同じ日、その月にない日は月末。毎年は同じ月日）
-function nextPayDate(day, cycle, dom) {
-  const d = parseYmd(day);
-  const months = cycle === "yearly" ? 12 : 1;
-  const y = d.getFullYear(), m = d.getMonth() + months;
-  return ymd(new Date(y, m, Math.min(dom || d.getDate(), new Date(y, m + 1, 0).getDate())));
-}
-const advancing = new Set(); // 支払日を進めている途中のもの（二重に書き込まない）
+const migrating = new Set(); // サブスク（廃止）を普通のメモに変えている途中のもの
 
 function renderMemos() {
   const list = $("#memoList");
   list.textContent = "";
-  const today = ymd(new Date());
-  const subs = [], notes = [];
-  for (const [id, m] of memos) (m.kind === "sub" ? subs : notes).push([id, m]);
-
-  // 支払日が過ぎたサブスクは、次の支払日に進める（表示し終えてから保存する）
-  const toAdvance = [];
-  for (const [id, m] of subs) {
-    if (!m.nextDate || m.nextDate >= today || advancing.has(id)) continue;
-    let day = m.nextDate;
-    for (let i = 0; i < 1000 && day < today; i++) day = nextPayDate(day, m.cycle, m.dom);
-    advancing.add(id);
-    toAdvance.push([id, { nextDate: day, at: atOf(day, m.notifyTime || "09:00") }]);
+  // 以前のサブスクは、金額と支払日を本文に書き写して普通のメモに変える（通知はオフ）
+  const toMigrate = [];
+  for (const [id, m] of memos) {
+    if (m.kind !== "sub" || migrating.has(id)) continue;
+    migrating.add(id);
+    const info = [
+      m.amount != null ? `金額: ${yen(m.amount)}/${m.cycle === "yearly" ? "年" : "月"}` : "",
+      m.nextDate ? `次の支払日: ${dueLabel(m.nextDate)}` : ""
+    ].filter(Boolean).join("\n");
+    toMigrate.push([id, { kind: "note", body: [m.body || "", info].filter(Boolean).join("\n"), notify: false, offsets: [], at: null }]);
   }
-  if (toAdvance.length) {
-    setTimeout(() => {
-      for (const [id, upd] of toAdvance) {
-        updateDoc(doc(memosCol, id), upd).catch(saveError).finally(() => advancing.delete(id));
-      }
+  if (toMigrate.length) {
+    setTimeout(() => { // 表示し終えてから保存する
+      for (const [id, upd] of toMigrate) updateDoc(doc(memosCol, id), upd).catch(saveError).finally(() => migrating.delete(id));
     }, 0);
   }
 
-  // サブスク
-  const sec = el("section", "group subs");
-  const monthly = subs.reduce((sum, [, m]) => sum + (Number(m.amount) || 0) / (m.cycle === "yearly" ? 12 : 1), 0);
-  sec.append(el("h2", null, `サブスク（${subs.length}）`));
-  if (subs.length) {
-    const sum = el("div", "subsum");
-    sum.append(el("span", "sumlabel", "1か月あたり"), el("span", "sumval", yen(monthly)), el("span", "sumyear", `年 ${yen(monthly * 12)}`));
-    sec.append(sum);
-  }
-  const ul = el("ul");
-  subs.sort((a, b) => (a[1].nextDate || "9").localeCompare(b[1].nextDate || "9"));
-  for (const [id, m] of subs) {
-    const li = el("li", "item memo sub");
-    const body = el("button", "body");
-    body.type = "button";
-    body.setAttribute("aria-label", `サブスク「${m.title}」を編集`);
-    const left = el("span", "mleft");
-    left.append(el("span", "title", m.title || ""));
-    const info = [m.nextDate ? `次回 ${dueLabel(m.nextDate)}` : "", m.notify && REMIND[m.remindDays] ? `🔔${REMIND[m.remindDays]} ${m.notifyTime || ""}` : ""].filter(Boolean).join("　");
-    if (info) left.append(el("span", "minfo", info));
-    body.append(left, el("span", "price", `${yen(m.amount)}/${m.cycle === "yearly" ? "年" : "月"}`));
-    body.onclick = () => openMemo("sub", id);
-    li.append(body);
-    ul.append(li);
-  }
-  if (!subs.length) ul.append(el("li", "none", "まだありません。「＋ サブスク」から追加できます。"));
-  sec.append(ul);
-  list.append(sec);
-
-  // メモ
-  const sec2 = el("section", "group notes");
-  sec2.append(el("h2", null, `メモ（${notes.length}）`));
-  const ul2 = el("ul");
+  const notes = [...memos];
   const upd = (m) => (m.updatedAt && m.updatedAt.toMillis ? m.updatedAt.toMillis() : Number.MAX_SAFE_INTEGER);
   notes.sort((a, b) => upd(b[1]) - upd(a[1]));
+  const ul = el("ul");
   for (const [id, m] of notes) {
     const li = el("li", "item memo note");
-    const body = el("button", "body");
+    const body = el("button", "body lp");
     body.type = "button";
-    body.setAttribute("aria-label", `メモ「${m.title}」を編集`);
+    body.setAttribute("aria-label", `メモ「${m.title}」（長押しで編集・削除）`);
     const left = el("span", "mleft");
     left.append(el("span", "title", m.title || ""));
     const preview = (m.body || "").replace(/\s+/g, " ").trim();
     if (preview) left.append(el("span", "minfo", preview.slice(0, 80)));
     body.append(left);
-    body.onclick = () => openMemo("note", id);
+    longPress(body, () => memoMenu(id));
     li.append(body);
-    ul2.append(li);
+    ul.append(li);
   }
-  if (!notes.length) ul2.append(el("li", "none", "まだありません。「＋ メモ」から追加できます。"));
-  sec2.append(ul2);
-  list.append(sec2);
+  if (!notes.length) ul.append(el("li", "none", "メモはありません。下の「追加」から書けます。"));
+  list.append(ul);
 }
 
-let mdlg = { kind: "note", id: null };
-function setMemoKind(kind) {
-  mdlg.kind = kind;
-  const isSub = kind === "sub";
-  $("#memoKindNote").setAttribute("aria-pressed", String(!isSub));
-  $("#memoKindSub").setAttribute("aria-pressed", String(isSub));
-  $("#subBox").hidden = !isSub;
-  $("#memoTitleLabel").textContent = isSub ? "サービス名" : "タイトル";
-  $("#memoTitle").placeholder = isSub ? "例：Netflix" : "例：買い物リスト";
-  $("#memoBodyLabel").textContent = isSub ? "メモ（なくてもOK）" : "本文";
-  $("#memoBody").rows = isSub ? 2 : 6;
-  syncRemind();
-}
-function syncRemind() { $("#subTime").disabled = $("#subRemind").value === ""; }
-$("#subRemind").onchange = syncRemind;
-$("#memoKindNote").onclick = () => setMemoKind("note");
-$("#memoKindSub").onclick = () => setMemoKind("sub");
-$("#addNote").onclick = () => openMemo("note", null);
-$("#addSub").onclick = () => openMemo("sub", null);
-
-function openMemo(kind, id) {
+let mdlg = { id: null, mode: "add" };
+function fillMemoForm(id) {
   const m = id ? memos.get(id) : null;
-  mdlg = { kind, id };
-  $("#memoHead").textContent = id ? (kind === "sub" ? "サブスクを編集" : "メモを編集") : "追加";
-  $("#memoKindSeg").hidden = !!id; // 編集のときは種類を変えられない
+  $("#memoHead").textContent = "メモを編集";
+  $("#memoHead").hidden = mdlg.mode === "add";
   $("#memoDelete").hidden = !id;
+  $("#memoCancel").hidden = mdlg.mode === "add";
   $("#memoTitle").value = m ? m.title || "" : "";
   $("#memoBody").value = m ? m.body || "" : "";
-  $("#subAmount").value = m && m.amount != null ? String(m.amount) : "";
-  $("#subCycle").value = m && m.cycle === "yearly" ? "yearly" : "monthly";
-  $("#subNext").value = m ? m.nextDate || "" : "";
-  $("#subRemind").value = m && m.notify && REMIND[m.remindDays] ? String(m.remindDays) : m ? "" : "1";
-  $("#subTime").value = m && m.notifyTime ? m.notifyTime : "09:00";
-  setMemoKind(kind);
-  $("#memoDialog").showModal();
-  if (!id) $("#memoTitle").focus();
 }
-
+function openMemo(id) {
+  mdlg = { id, mode: "edit" };
+  $("#memoDialog").append($("#memoForm"));
+  fillMemoForm(id);
+  $("#memoDialog").showModal();
+}
 $("#memoForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const title = $("#memoTitle").value.trim().slice(0, 100);
   if (!title || !memosCol) return;
-  const body = $("#memoBody").value.slice(0, 2000);
-  const old = mdlg.id ? memos.get(mdlg.id) : null;
-  let data;
-  if (mdlg.kind === "sub") {
-    const amount = Math.round(Number($("#subAmount").value));
-    if (!Number.isFinite(amount) || amount < 0 || $("#subAmount").value === "") { toast("金額を入れてください"); return; }
-    const nextDate = $("#subNext").value;
-    if (!nextDate) { toast("次の支払日を入れてください"); return; }
-    const cycle = $("#subCycle").value === "yearly" ? "yearly" : "monthly";
-    const r = $("#subRemind").value;
-    const remindDays = r === "" ? null : Number(r);
-    const notifyTime = $("#subTime").value || "09:00";
-    data = {
-      kind: "sub", title, body, amount, cycle, nextDate,
-      dom: old && old.dom && old.nextDate === nextDate ? old.dom : parseYmd(nextDate).getDate(),
-      notify: remindDays != null, remindDays, notifyTime,
-      offsets: remindDays != null ? [remindDays * 1440] : [], // 何分前に通知するか（サーバーが使う）
-      at: atOf(nextDate, notifyTime)
-    };
-  } else {
-    data = { kind: "note", title, body };
-  }
-  data.updatedAt = serverTimestamp();
+  const data = { kind: "note", title, body: $("#memoBody").value.slice(0, 2000), updatedAt: serverTimestamp() };
   if (mdlg.id) updateDoc(doc(memosCol, mdlg.id), data).catch(saveError);
   else addDoc(memosCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
-  $("#memoDialog").close();
+  if (mdlg.mode === "add") {
+    toast("メモを追加しました");
+    fillMemoForm(null);
+    $("#memoTitle").focus();
+  } else {
+    $("#memoDialog").close();
+  }
 });
 $("#memoCancel").onclick = () => $("#memoDialog").close();
+function deleteMemo(id) {
+  if (!confirm("このメモを削除しますか？（元に戻せません）")) return false;
+  deleteDoc(doc(memosCol, id)).catch(saveError);
+  return true;
+}
 $("#memoDelete").onclick = () => {
-  if (!mdlg.id) return;
-  const what = mdlg.kind === "sub" ? "サブスク" : "メモ";
-  if (!confirm(`この${what}を削除しますか？（元に戻せません）`)) return;
-  deleteDoc(doc(memosCol, mdlg.id)).catch(saveError);
-  $("#memoDialog").close();
+  if (mdlg.id && deleteMemo(mdlg.id)) $("#memoDialog").close();
 };
+
+// ---------- 追加画面（タスク・予定・メモの追加はここだけ） ----------
+let addKind = ["task", "event", "memo"].includes(store.get("planner.addKind")) ? store.get("planner.addKind") : "task";
+function openAdd(kind) {
+  addKind = kind;
+  store.set("planner.addKind", kind);
+  for (const [k, id] of [["task", "#addKindTask"], ["event", "#addKindEvent"], ["memo", "#addKindMemo"]]) {
+    $(id).setAttribute("aria-pressed", String(k === kind));
+  }
+  const host = $("#addHost");
+  if (kind === "memo") {
+    if ($("#itemForm").parentElement === host) $("#itemDialog").append($("#itemForm"));
+    host.append($("#memoForm"));
+    mdlg = { id: null, mode: "add" };
+    fillMemoForm(null);
+  } else {
+    if ($("#memoForm").parentElement === host) $("#memoDialog").append($("#memoForm"));
+    host.append($("#itemForm"));
+    dlg = { kind, id: null, mode: "add" };
+    fillItemForm(kind, null, kind === "event" ? ymd(new Date()) : "");
+  }
+}
+$("#addKindTask").onclick = () => openAdd("task");
+$("#addKindEvent").onclick = () => openAdd("event");
+$("#addKindMemo").onclick = () => openAdd("memo");
+
+// ---------- 長押しで出るメニュー（編集・削除） ----------
+// 長押しのあと指を離したときの「クリック」が、開いたメニューを押してしまわないようにする
+const swallowClick = (e) => { e.stopPropagation(); e.preventDefault(); document.removeEventListener("click", swallowClick, true); };
+function guardNextClick() {
+  document.addEventListener("click", swallowClick, true);
+  const end = () => {
+    document.removeEventListener("pointerup", end, true);
+    setTimeout(() => document.removeEventListener("click", swallowClick, true), 350);
+  };
+  document.addEventListener("pointerup", end, true);
+}
+function longPress(target, fn) {
+  let timer = null, sx = 0, sy = 0, fired = false;
+  const clear = () => { clearTimeout(timer); timer = null; };
+  target.classList.add("lp");
+  target.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    fired = false;
+    sx = e.clientX; sy = e.clientY;
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      fired = true;
+      if (navigator.vibrate) navigator.vibrate(15);
+      guardNextClick();
+      fn();
+    }, 500);
+  });
+  target.addEventListener("pointermove", (e) => { if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) clear(); });
+  for (const t of ["pointerup", "pointercancel", "pointerleave"]) target.addEventListener(t, clear);
+  // PCの右クリック（スマホの長押しで出ることもある）
+  target.addEventListener("contextmenu", (e) => { e.preventDefault(); clear(); if (!fired) { fired = true; fn(); } });
+  target.addEventListener("click", (e) => {
+    if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; return; }
+    if (e.detail === 0) fn(); // キーボード（Enter）で押したときもメニューを出す
+  });
+}
+let act = null;
+function openMenu(title, onEdit, onDelete) {
+  act = { onEdit, onDelete };
+  $("#actTitle").textContent = title;
+  $("#actDialog").showModal();
+}
+$("#actEdit").onclick = () => { $("#actDialog").close(); if (act) act.onEdit(); };
+$("#actDelete").onclick = () => { $("#actDialog").close(); if (act) act.onDelete(); };
+$("#actCancel").onclick = () => $("#actDialog").close();
+$("#actDialog").addEventListener("click", (e) => { if (e.target === $("#actDialog")) $("#actDialog").close(); }); // 外側を押したら閉じる
+function itemMenu(kind, id) {
+  const it = kind === "event" ? events.get(id) : tasks.get(id);
+  if (!it) return;
+  openMenu(it.title || "", () => openDialog(kind, id), () => deleteItem(kind, id));
+}
+function memoMenu(id) {
+  const m = memos.get(id);
+  if (!m) return;
+  openMenu(m.title || "", () => openMemo(id), () => deleteMemo(id));
+}
 
 // 日付が変わったら「今日」「期限切れ」を更新する
 let lastDay = ymd(new Date());

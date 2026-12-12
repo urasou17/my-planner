@@ -48,10 +48,6 @@ button.toggle[aria-pressed=true] { background: var(--accent); border-color: var(
 .me { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; min-width: 0; }
 #who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
 
-.add { display: flex; gap: 8px; flex-wrap: wrap; }
-.add #newTitle { flex: 1 1 220px; }
-.add #newDue { flex: 0 1 160px; }
-.add #newTime { flex: 0 1 120px; }
 
 .group { margin-top: 20px; }
 .group h2, .group summary { font-size: 14px; color: var(--muted); margin: 0 0 6px; font-weight: 700; }
@@ -82,10 +78,10 @@ dialog {
 }
 dialog::backdrop { background: rgba(0, 0, 0, .35); }
 dialog { box-shadow: 0 10px 30px rgba(0, 0, 0, .15); }
-dialog select { width: 100%; }
+dialog select, .addhost select { width: 100%; }
 dialog h2 { font-size: 17px; margin: 0 0 12px; }
-dialog label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
-dialog input { width: 100%; }
+dialog label, .addhost label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+dialog input, .addhost input { width: 100%; }
 .acts { display: flex; gap: 8px; margin-top: 18px; }
 .acts .danger { margin-right: auto; }
 
@@ -236,30 +232,47 @@ label.check:has(input:disabled) { color: var(--muted); }
 .nowline::before { content: ""; position: absolute; left: -4px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--late); }
 
 /* ---------- メモ・サブスク ---------- */
-.memobar { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 4px; }
-.subsum {
-  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
-  background: rgba(47, 111, 228, .08); border: 1px solid rgba(47, 111, 228, .25); border-radius: 10px;
-  padding: 10px 14px; margin-bottom: 8px;
-}
-.sumlabel { font-size: 13px; color: var(--muted); }
-.sumval { font-size: 22px; font-weight: 700; color: var(--accent); }
-.sumyear { font-size: 13px; color: var(--muted); margin-left: auto; }
 .item.memo { padding-left: 6px; }
 .item.memo .body { align-items: center; }
 .mleft { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mleft .title { font-weight: 700; }
 .minfo { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item.memo.sub { border-left: 3px solid var(--accent); }
-.price { font-weight: 700; white-space: nowrap; }
 textarea {
   font: inherit; font-size: 16px; color: var(--ink); width: 100%; resize: vertical;
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
 }
 textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 input[type=number] {
   font: inherit; font-size: 16px; color: var(--ink); width: 100%;
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0;
 }
 .tab span { white-space: nowrap; }
+
+/* ---------- 追加タブ・追加画面 ---------- */
+.tab.plus { color: var(--accent); }
+.tab.plus svg {
+  width: 30px; height: 30px; stroke-width: 2.4; color: var(--on-accent);
+  background: var(--accent); border-radius: 50%; padding: 4px; box-sizing: border-box;
+}
+.tab.plus[aria-current=page] svg { box-shadow: 0 0 0 3px rgba(47, 111, 228, .25); }
+#addKind { margin: 4px 0 6px; }
+.addhost form { background: var(--bg); }
+.addhost .acts { justify-content: flex-end; }
+.addhost .acts .primary { min-width: 120px; }
+
+/* 毎週の曜日・間隔 */
+#weeklyBox { margin-top: 8px; }
+.wdays { display: flex; gap: 4px; margin-bottom: 8px; }
+.wdays button { flex: 1; padding: 8px 0; font-size: 14px; border-radius: 8px; color: var(--muted); }
+.wdays button.sun { color: var(--late); }
+.wdays button.sat { color: var(--accent); }
+.wdays button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+#itemEvery { width: 100%; }
+
+/* ---------- 長押し ---------- */
+.lp { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+.lphint { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+#calView .lphint { margin-top: 8px; }
+.actsheet { width: min(360px, calc(100% - 32px)); padding: 14px; }
+.actsheet button { display: block; width: 100%; margin-top: 8px; padding: 12px; font-size: 16px; }
+.acttitle { margin: 0 0 4px; font-weight: 700; text-align: center; overflow-wrap: anywhere; }

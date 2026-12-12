@@ -43,12 +43,7 @@
 
   <!-- タスク画面 -->
   <main id="tasksView" class="wrap view">
-    <form id="addForm" class="add">
-      <input id="newTitle" type="text" maxlength="100" placeholder="やること（例：レポート提出）" aria-label="やること" autocomplete="off" required>
-      <input id="newDue" type="date" aria-label="期限（なくてもOK）">
-      <input id="newTime" type="time" aria-label="締め切り時刻（なくてもOK）">
-      <button type="submit" class="primary">追加</button>
-    </form>
+    <p class="lphint">項目を長押しすると、編集・削除できます</p>
     <div id="lists"></div>
   </main>
 
@@ -60,6 +55,7 @@
       <button id="schedNext" type="button" aria-label="次の日">›</button>
       <button id="schedToday" type="button" class="small">今日</button>
     </div>
+    <p class="lphint">予定を長押しすると、編集・削除できます</p>
     <div id="schedGrid"></div>
   </main>
 
@@ -76,14 +72,22 @@
       </div>
     </div>
     <div id="calGrid"></div>
+    <p class="lphint">日付を押すと、その日のスケジュールが開きます</p>
   </main>
 
-  <!-- メモ画面（自由なメモと、サブスクの記録） -->
-  <main id="memoView" class="wrap view" hidden>
-    <div class="memobar">
-      <button id="addNote" type="button" class="small">＋ メモ</button>
-      <button id="addSub" type="button" class="small primary">＋ サブスク</button>
+  <!-- 追加画面（タスク・予定・メモの追加はすべてここで行う） -->
+  <main id="addView" class="wrap view" hidden>
+    <div id="addKind" class="seg wide" role="group" aria-label="追加するもの">
+      <button id="addKindTask" type="button" aria-pressed="true">タスク</button>
+      <button id="addKindEvent" type="button" aria-pressed="false">予定</button>
+      <button id="addKindMemo" type="button" aria-pressed="false">メモ</button>
     </div>
+    <div id="addHost" class="addhost"></div>
+  </main>
+
+  <!-- メモ画面 -->
+  <main id="memoView" class="wrap view" hidden>
+    <p class="lphint">メモを長押しすると、編集・削除できます</p>
     <div id="memoList"></div>
   </main>
 
@@ -97,6 +101,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
       <span>スケジュール</span>
     </button>
+    <button id="tabAdd" type="button" class="tab plus">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>
+      <span>追加</span>
+    </button>
     <button id="tabCal" type="button" class="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
       <span>カレンダー</span>
@@ -108,14 +116,10 @@
   </nav>
 </div>
 
-<!-- 追加・編集ダイアログ（予定とタスク共通） -->
+<!-- タスク・予定の編集ダイアログ（追加画面でも同じフォームを使う） -->
 <dialog id="itemDialog">
   <form id="itemForm" method="dialog">
     <h2 id="itemHead">追加</h2>
-    <div id="kindSeg" class="seg wide" role="group" aria-label="種類">
-      <button id="kindEvent" type="button" aria-pressed="true">予定</button>
-      <button id="kindTask" type="button" aria-pressed="false">タスク</button>
-    </div>
     <label for="itemTitle" id="itemTitleLabel">タイトル</label>
     <input id="itemTitle" type="text" maxlength="100" required autocomplete="off">
     <label for="itemDate" id="itemDateLabel">日付</label>
@@ -131,6 +135,23 @@
         <option value="weekly">毎週</option>
         <option value="monthly">毎月</option>
       </select>
+      <div id="weeklyBox">
+        <div class="wdays" role="group" aria-label="繰り返す曜日">
+          <button type="button" data-wd="1" aria-pressed="false">月</button>
+          <button type="button" data-wd="2" aria-pressed="false">火</button>
+          <button type="button" data-wd="3" aria-pressed="false">水</button>
+          <button type="button" data-wd="4" aria-pressed="false">木</button>
+          <button type="button" data-wd="5" aria-pressed="false">金</button>
+          <button type="button" data-wd="6" aria-pressed="false" class="sat">土</button>
+          <button type="button" data-wd="0" aria-pressed="false" class="sun">日</button>
+        </div>
+        <select id="itemEvery" aria-label="間隔">
+          <option value="1">毎週</option>
+          <option value="2">2週ごと</option>
+          <option value="3">3週ごと</option>
+          <option value="4">4週ごと</option>
+        </select>
+      </div>
     </div>
     <div id="timeBox">
       <label class="check"><input id="itemAllDay" type="checkbox"> 終日</label>
@@ -150,50 +171,13 @@
   </form>
 </dialog>
 
-<!-- メモ・サブスクの追加・編集ダイアログ -->
+<!-- メモの編集ダイアログ（追加画面でも同じフォームを使う） -->
 <dialog id="memoDialog">
   <form id="memoForm" method="dialog">
     <h2 id="memoHead">追加</h2>
-    <div id="memoKindSeg" class="seg wide" role="group" aria-label="種類">
-      <button id="memoKindNote" type="button" aria-pressed="true">メモ</button>
-      <button id="memoKindSub" type="button" aria-pressed="false">サブスク</button>
-    </div>
-    <label for="memoTitle" id="memoTitleLabel">タイトル</label>
+    <label for="memoTitle">タイトル</label>
     <input id="memoTitle" type="text" maxlength="100" required autocomplete="off">
-    <div id="subBox">
-      <div class="row2">
-        <div>
-          <label for="subAmount">金額（円）</label>
-          <input id="subAmount" type="number" inputmode="numeric" min="0" max="10000000" step="1" placeholder="例：1490">
-        </div>
-        <div>
-          <label for="subCycle">支払い</label>
-          <select id="subCycle">
-            <option value="monthly">毎月</option>
-            <option value="yearly">毎年</option>
-          </select>
-        </div>
-      </div>
-      <label for="subNext">次の支払日</label>
-      <input id="subNext" type="date">
-      <div class="row2">
-        <div>
-          <label for="subRemind">通知</label>
-          <select id="subRemind">
-            <option value="">通知しない</option>
-            <option value="0">当日</option>
-            <option value="1">1日前</option>
-            <option value="3">3日前</option>
-            <option value="7">1週間前</option>
-          </select>
-        </div>
-        <div>
-          <label for="subTime">通知の時刻</label>
-          <input id="subTime" type="time" value="09:00">
-        </div>
-      </div>
-    </div>
-    <label for="memoBody" id="memoBodyLabel">本文</label>
+    <label for="memoBody">本文</label>
     <textarea id="memoBody" maxlength="2000" rows="6"></textarea>
     <div class="acts">
       <button id="memoDelete" type="button" class="danger">削除</button>
@@ -201,6 +185,14 @@
       <button type="submit" class="primary">保存</button>
     </div>
   </form>
+</dialog>
+
+<!-- 長押しで出るメニュー -->
+<dialog id="actDialog" class="actsheet">
+  <p id="actTitle" class="acttitle"></p>
+  <button id="actEdit" type="button">編集</button>
+  <button id="actDelete" type="button" class="danger">削除</button>
+  <button id="actCancel" type="button">キャンセル</button>
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
