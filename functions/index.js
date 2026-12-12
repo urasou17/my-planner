@@ -5,12 +5,13 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { onTaskDispatched } = require("firebase-functions/v2/tasks");
 const { onDocumentWritten } = require("firebase-functions/v2/firestore");
+const { onRequest } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
-const { getMessaging } = require("firebase-admin/messaging");
-const { getFunctions } = require("firebase-admin/functions");
 const { createCore } = require("./lib");
+const { createDiscord, verifySignature } = require("./discord");
+const DISCORD = require("./discord-config");
 
 const REGION = "asia-northeast1"; // 東京（Firestore と同じ場所）
 setGlobalOptions({ region: REGION, memory: "256MiB", maxInstances: 2 });
@@ -20,6 +21,9 @@ initializeApp();
 let core;
 function getCore() {
   if (!core) {
+    // 通知にだけ使う部品は、必要になったときに読み込む（Discord の返事を速くするため）
+    const { getMessaging } = require("firebase-admin/messaging");
+    const { getFunctions } = require("firebase-admin/functions");
     const queue = getFunctions().taskQueue(`locations/${REGION}/functions/sendReminder`);
     core = createCore({
       db: getFirestore(),
@@ -65,3 +69,18 @@ function onItemWritten(col) {
 exports.onTaskWritten = onItemWritten("tasks");
 exports.onEventWritten = onItemWritten("events");
 exports.onMemoWritten = onItemWritten("memos");
+
+// Discord のチャット上のボタン・コマンドを受け取る（Discord の「Interactions Endpoint URL」に、この関数のURLを入れる）
+let discord;
+exports.discord = onRequest({ invoker: "public", maxInstances: 3 }, async (req, res) => {
+  if (req.method !== "POST") { res.status(405).send("POST only"); return; }
+  const ok = verifySignature(DISCORD.PUBLIC_KEY, req.get("X-Signature-Ed25519"), req.get("X-Signature-Timestamp"), req.rawBody);
+  if (!ok) { res.status(401).send("invalid request signature"); return; }
+  if (!discord) discord = createDiscord({ db: getFirestore(), FieldValue });
+  try {
+    res.json(await discord.handle(req.body));
+  } catch (e) {
+    logger.error(e);
+    res.json({ type: 4, data: { content: "⚠️ うまく処理できませんでした。少し待ってから、もう一度試してください。", flags: 64 } });
+  }
+});

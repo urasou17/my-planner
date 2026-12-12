@@ -316,7 +316,6 @@ input[type=number] {
 :root.shared #pausedMsg, :root.shared #notifyBar { display: none !important; }
 .sharedbtn { white-space: nowrap; border-color: var(--ok); color: var(--ok); font-weight: 700; }
 .sharedbtn[aria-pressed=true] { background: var(--ok); color: #fff; }
-.mename { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45vw; }
 .acct { display: flex; justify-content: flex-end; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 28px; }
 .sh2 { font-size: 15px; margin: 18px 0 6px; }
 
@@ -344,12 +343,14 @@ input[type=number] {
 .mby { font-size: 11px; color: var(--muted); }
 
 /* メンバー */
-.invite { margin-bottom: 8px; }
-.invlink { width: 100%; font-size: 13px !important; color: var(--muted) !important; }
+.dcstate { font-weight: 700; margin: 0 0 4px; color: var(--muted); }
+.dcstate.on { color: var(--ok); }
+.codebox { margin: 8px 0; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 12px; background: var(--panel); }
+.codebox .code { font: 700 26px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 3px; user-select: all; margin-bottom: 4px; }
+.btnlink { display: inline-flex; align-items: center; text-decoration: none; color: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; font-size: 13px; background: var(--panel); }
+.dtag { margin-left: 8px; font-size: 11px; font-weight: 700; color: #fff; background: #5865f2; border-radius: 6px; padding: 1px 6px; vertical-align: 2px; }
 .invbtns { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .invbtns .danger { margin-left: auto; }
-.pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-top: 8px; }
-.pickbtn { padding: 14px 8px; font-size: 16px; font-weight: 700; background: var(--panel); }
 .item.member .body { padding: 12px 6px; }
 
 /* ---------- 予定の色（6色） ---------- */

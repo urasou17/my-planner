@@ -3,7 +3,7 @@
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut, signInAnonymously
+  getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
@@ -24,6 +24,8 @@ const firebaseConfig = {
 };
 
 // 通知用の公開鍵（Firebase コンソール →「Cloud Messaging」→「ウェブプッシュ証明書」。公開して問題ない値）
+// Discord のアプリの Application ID（公開して問題ない値）。入れると、メンバー画面に「Discordのサーバーに追加」が出る
+const DISCORD_APP_ID = "";
 const VAPID_KEY = "BB6TDOwBOx63eo8Y8meTG0rmc805lNsCJ5wz61mSWp4e5qGtkEMCWOU10gQAPf3oZlCwifrC5x0PzCIRzBCCxUk";
 
 const app = initializeApp(firebaseConfig);
@@ -163,18 +165,9 @@ let memosCol = null;
 let unsubs = [];
 let currentUser = null;
 
-// 招待リンク（…#join=スペースID.鍵）から開いたときは、その情報を端末に覚えておく
-let joinInfo = null;
-{
-  const m = location.hash.match(/^#join=([\w-]{1,128})\.([\w-]{16,64})$/);
-  if (m) {
-    store.set("planner.join", JSON.stringify({ sid: m[1], key: m[2] }));
-    history.replaceState(null, "", location.pathname + location.search); // 鍵をアドレス欄に残さない
-  }
-  try { joinInfo = JSON.parse(store.get("planner.join") || "null"); } catch { joinInfo = null; }
-  if (!joinInfo || typeof joinInfo.sid !== "string" || typeof joinInfo.key !== "string") joinInfo = null;
-}
-let guestMode = false; // 招待リンクで参加した人（共有スペースだけ使える）
+// 以前の招待リンク（#join=…）の情報は使わなくなったので消す
+if (location.hash.startsWith("#join=")) history.replaceState(null, "", location.pathname + location.search);
+try { localStorage.removeItem("planner.join"); } catch { /* 無視 */ }
 
 onAuthStateChanged(auth, (user) => {
   unsubs.forEach((u) => u());
@@ -185,35 +178,13 @@ onAuthStateChanged(auth, (user) => {
   currentUser = user;
   stopShared();
   setPaused(null);
-  guestMode = false;
-  $("#joining").hidden = true;
   if (!user) {
     $("#app").hidden = true;
-    if (joinInfo) {
-      // ゲスト：名前を選ぶだけで参加できるよう、匿名でログインする
-      $("#landing").hidden = true;
-      $("#joining").hidden = false;
-      $("#joinMsg").textContent = "参加の準備をしています…";
-      signInAnonymously(auth).catch((e) => {
-        console.error(e);
-        $("#joinMsg").textContent = e && (e.code === "auth/operation-not-allowed" || e.code === "auth/admin-restricted-operation")
-          ? "ホストの準備がまだ終わっていません。少し待ってから、もう一度リンクを開いてください。"
-          : "参加できませんでした。通信状況を確認して、もう一度リンクを開いてください。";
-      });
-      return;
-    }
     $("#landing").hidden = false;
     return;
   }
   $("#landing").hidden = true;
-  if (user.isAnonymous) {
-    if (!joinInfo) { signOut(auth); return; }
-    guestMode = true;
-    $("#app").hidden = false;
-    startShared({ sid: joinInfo.sid, key: joinInfo.key, host: false });
-    setAppMode("shared");
-    return;
-  }
+  if (user.isAnonymous) { signOut(auth); return; } // 以前の招待リンク（ゲスト）のログインは使わない
   $("#app").hidden = false;
   $("#who").textContent = user.displayName || user.email || "";
   tasksCol = collection(db, "users", user.uid, "tasks");
@@ -1286,13 +1257,13 @@ $("#memoDelete").onclick = () => {
 };
 
 // ---------- 追加画面（追加はここだけ） ----------
-// 個人: タスク・予定・メモ。共有スペース: 候補日（ホスト）・メモ・メンバー（ホスト）
-const FORMS = [["#itemForm", "#itemDialog"], ["#memoForm", "#memoDialog"], ["#dateForm", "#dateDialog"], ["#memberForm", "#memberDialog"]];
-const ADD_BTN = { task: "#addKindTask", event: "#addKindEvent", shift: "#addKindShift", memo: "#addKindMemo", date: "#addKindDate", member: "#addKindMember" };
+// 個人: タスク・予定・メモ。共有スペース: 候補日・メモ（メンバーは Discord から自動で入る）
+const FORMS = [["#itemForm", "#itemDialog"], ["#memoForm", "#memoDialog"], ["#dateForm", "#dateDialog"]];
+const ADD_BTN = { task: "#addKindTask", event: "#addKindEvent", shift: "#addKindShift", memo: "#addKindMemo", date: "#addKindDate" };
 let addKind = null;
 function addKinds() {
   if (mode !== "shared") return ["task", "event", "shift", "memo"];
-  return sh.host ? ["date", "memo", "member"] : ["memo"];
+  return ["date", "memo"];
 }
 function openAdd(kind) {
   const kinds = addKinds();
@@ -1308,10 +1279,6 @@ function openAdd(kind) {
   const host = $("#addHost");
   for (const [f, d] of FORMS) if ($(f).parentElement === host) $(d).append($(f));
   host.querySelectorAll(".addmsg").forEach((e) => e.remove());
-  if (mode === "shared" && !sh.me) {
-    host.append(el("p", "addmsg empty", "先に「メンバー」で自分の名前を選んでください。"));
-    return;
-  }
   if (kind === "memo") {
     host.append($("#memoForm"));
     mdlg = { id: null, mode: "add", scope: mode === "shared" ? "shared" : "personal" };
@@ -1320,10 +1287,6 @@ function openAdd(kind) {
     host.append($("#dateForm"));
     ddlg = { id: null, mode: "add" };
     fillDateForm(null);
-  } else if (kind === "member") {
-    host.append($("#memberForm"));
-    mbdlg = { id: null, mode: "add" };
-    fillMemberForm(null);
   } else {
     host.append($("#itemForm"));
     dlg = { kind, id: null, mode: "add" };
@@ -1414,9 +1377,10 @@ function memoMenu(id) {
 }
 
 // ---------- 共有スペース ----------
-// spaces/{ホストのID}: 名簿（members）・参加の記録（sessions）・候補日（dates）・共有メモ（memos）
+// spaces/{ホストのID}: 名簿（members）・候補日（dates）・共有メモ（memos）
+// ホスト以外の人は Discord のチャット上のボタンで ○△×・メモを使う（サーバー側 functions/discord.js）
 const sh = {
-  sid: null, key: null, host: false, me: null, space: null, error: "",
+  sid: null, host: false, me: null, space: null, error: "",
   members: new Map(), dates: new Map(), memos: new Map(), unsubs: [], started: false
 };
 const sRef = (...p) => doc(db, "spaces", sh.sid, ...p);
@@ -1427,13 +1391,8 @@ const openSMemos = new Set();
 
 function stopShared() {
   sh.unsubs.forEach((u) => u());
-  Object.assign(sh, { sid: null, key: null, host: false, me: null, space: null, error: "", unsubs: [], started: false });
+  Object.assign(sh, { sid: null, host: false, me: null, space: null, error: "", unsubs: [], started: false });
   sh.members = new Map(); sh.dates = new Map(); sh.memos = new Map();
-}
-function randKey() {
-  const a = new Uint8Array(16);
-  crypto.getRandomValues(a);
-  return btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function memberName(id) {
   const m = sh.members.get(id);
@@ -1442,9 +1401,14 @@ function memberName(id) {
 function sortedMembers() {
   return [...sh.members].sort((a, b) => (a[0] === "host" ? -1 : b[0] === "host" ? 1 : (a[1].order || 0) - (b[1].order || 0)));
 }
-function inviteLink() {
-  return sh.space ? `${location.origin}${location.pathname}#join=${sh.sid}.${sh.space.inviteKey}` : "";
+// Discord の連携コード（/連携 で使う。30分有効。まぎらわしい文字は使わない）
+function linkCode() {
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const a = new Uint8Array(8);
+  crypto.getRandomValues(a);
+  return [...a].map((x) => A[x % A.length]).join("");
 }
+const CODE_TTL = 30 * 60 * 1000;
 
 // ホストは、はじめて開いたときに共有スペースを作る
 async function ensureSpace() {
@@ -1452,7 +1416,7 @@ async function ensureSpace() {
   let exists = false;
   try { exists = (await getDoc(ref)).exists(); } catch (e) { if (!e || e.code !== "permission-denied") throw e; }
   if (exists) return;
-  await setDoc(ref, { hostUid: currentUser.uid, name: "共有スペース", inviteKey: randKey(), createdAt: serverTimestamp() });
+  await setDoc(ref, { hostUid: currentUser.uid, name: "共有スペース", createdAt: serverTimestamp() });
   const name = (currentUser.displayName || "ホスト").trim().split(/\s+/)[0].slice(0, 30);
   await setDoc(doc(db, "spaces", sh.sid, "members", "host"), { name, order: 0, createdAt: serverTimestamp() });
 }
@@ -1460,22 +1424,19 @@ async function ensureSpace() {
 async function startShared(opts) {
   if (sh.started && sh.sid === opts.sid) return;
   stopShared();
-  Object.assign(sh, { sid: opts.sid, key: opts.key || null, host: !!opts.host, me: opts.host ? "host" : null, started: true });
+  Object.assign(sh, { sid: opts.sid, host: true, me: "host", started: true });
   renderShared();
   try {
-    if (sh.host) await ensureSpace();
-    else await setDoc(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), { key: sh.key, joinedAt: serverTimestamp() }, { merge: true });
+    await ensureSpace();
   } catch (e) {
     console.error(e);
-    sh.error = sh.host
-      ? "共有スペースの準備がまだできていません（Firestore のルールの反映が必要です）。"
-      : "このリンクでは参加できません。ホストに新しい招待リンクをもらってください。";
+    sh.error = "共有スペースの準備がまだできていません（Firestore のルールの反映が必要です）。";
     renderShared();
     return;
   }
   const onErr = (e) => {
     console.error(e);
-    if (!sh.error) sh.error = sh.host ? "共有スペースを読み込めませんでした。" : "共有スペースに入れなくなりました。ホストに新しい招待リンクをもらってください。";
+    if (!sh.error) sh.error = "共有スペースを読み込めませんでした（Firestore のルールの反映が必要かもしれません）。";
     renderShared();
   };
   const listen = (q, fn) => sh.unsubs.push(onSnapshot(q, fn, onErr));
@@ -1488,36 +1449,20 @@ async function startShared(opts) {
       renderShared();
     });
   }
-  if (!sh.host) {
-    listen(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), (snap) => {
-      const was = sh.me;
-      sh.me = snap.exists() ? snap.get("memberId") || null : null;
-      renderShared();
-      if (!sh.me && view !== "smembers") showView("smembers");
-      if (!was && sh.me && view === "smembers") showView("sdates");
-      if (view === "add") openAdd(addKind);
-    });
-  }
 }
 
 // 個人 ⇄ 共有スペース の切り替え（背景の色も変わる）
-function sharedTarget() {
-  if (joinInfo && joinInfo.sid !== currentUser.uid) return { sid: joinInfo.sid, key: joinInfo.key, host: false };
-  return { sid: currentUser.uid, host: true };
-}
 function setAppMode(m) {
   mode = m;
-  if (!guestMode) store.set("planner.mode", m);
+  store.set("planner.mode", m);
   const sharedOn = m === "shared";
   document.documentElement.classList.toggle("shared", sharedOn);
   syncThemeColor();
   for (const b of document.querySelectorAll(".tabbar [data-mode]")) b.hidden = b.dataset.mode !== m;
-  $("#sharedBtn").hidden = guestMode;
   $("#searchBtn").hidden = sharedOn;
   $("#sharedBtn").setAttribute("aria-pressed", String(sharedOn));
   $("#sharedBtn").textContent = sharedOn ? "個人にもどる" : "共有スペース";
-  $("#meName").hidden = !guestMode;
-  if (sharedOn && !guestMode && currentUser) startShared(sharedTarget());
+  if (sharedOn && currentUser) startShared({ sid: currentUser.uid });
   const key = sharedOn ? "planner.sview" : "planner.view";
   const saved = store.get(key);
   const ok = (v) => VIEWS[v] && !!VIEWS[v].shared === sharedOn && v !== "add";
@@ -1531,7 +1476,6 @@ $("#sharedBtn").onclick = () => setAppMode(mode === "shared" ? "personal" : "sha
 
 function renderShared() {
   if (!sh.started) return;
-  $("#meName").textContent = sh.me ? `${memberName(sh.me)}として参加中` : "";
   renderSDates();
   renderSMemos();
   renderSMembers();
@@ -1784,87 +1728,79 @@ function renderSMemos() {
   list.append(ul);
 }
 
-// メンバー（名簿・招待リンク）
+// メンバー（Discord 連携と名簿）
+const tsMs = (t) => (t && typeof t.toMillis === "function" ? t.toMillis() : null);
+let codeTimer = null;
 function renderSMembers() {
   const box = $("#sMembersBox");
   box.textContent = "";
+  clearTimeout(codeTimer);
   if (sh.error) { box.append(el("p", "msg", sh.error)); return; }
-  const others = sortedMembers().filter(([id]) => id !== "host");
-  if (!sh.host && !sh.me) {
-    // ゲスト：名簿から自分の名前を選ぶ
-    box.append(el("h2", "sh2", "あなたはだれですか？"), el("p", "lphint", "名簿から自分の名前を選んでください。"));
-    const grid = el("div", "pick");
-    for (const [id, m] of others) {
-      const b = el("button", "pickbtn", m.name);
-      b.type = "button";
-      b.onclick = () => setDoc(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), { key: sh.key, memberId: id }, { merge: true }).catch(saveError);
-      grid.append(b);
-    }
-    if (!others.length) grid.append(el("p", "empty", "まだ名簿がありません。ホストに名前を登録してもらってください。"));
-    box.append(grid);
-    return;
+  const sp = sh.space || {};
+  const linked = !!sp.discordGuild;
+
+  const dc = el("section", "discord");
+  dc.append(el("h2", "sh2", "Discord連携"));
+  dc.append(el("p", "dcstate" + (linked ? " on" : ""), linked
+    ? "連携済み：Discordのチャットで ○△× とメモが使えます"
+    : "まだ連携していません"));
+  dc.append(el("p", "lphint", "ほかの人は、Discordのチャット上のボタン（/日程・/メモ）で ○△× とメモを使います。初めて押した人は、Discordの表示名で下の名簿に自動で入ります。"));
+
+  // 連携コード（作ってから30分。書き込み直後は時刻がまだ無いので、今から30分とみなす）
+  const at = tsMs(sp.discordCodeAt);
+  const left = sp.discordCode ? (at == null ? CODE_TTL : at + CODE_TTL - Date.now()) : 0;
+  if (left > 0) {
+    const cb = el("div", "codebox");
+    cb.append(el("div", "code", sp.discordCode));
+    const until = new Date(Date.now() + left);
+    cb.append(el("p", "lphint", `Discordのチャンネルで「/連携」と入力し、「コード」にこれを入れて送信してください（${until.getHours()}:${String(until.getMinutes()).padStart(2, "0")} まで有効）。`));
+    const copy = el("button", "small", "コピー");
+    copy.type = "button";
+    copy.onclick = () => navigator.clipboard.writeText(sp.discordCode).then(() => toast("コードをコピーしました"), () => toast("コードを長押ししてコピーしてください"));
+    cb.append(copy);
+    dc.append(cb);
+    codeTimer = setTimeout(renderSMembers, Math.min(left + 500, 60000)); // 期限が来たら表示を消す
   }
-  if (sh.host) {
-    const inv = el("section", "invite");
-    inv.append(el("h2", "sh2", "招待リンク"), el("p", "lphint", "このリンクを送ると、名簿から名前を選ぶだけで参加できます（ログイン不要）。"));
-    const input = el("input", "invlink");
-    input.type = "text";
-    input.readOnly = true;
-    input.value = inviteLink();
-    input.setAttribute("aria-label", "招待リンク");
-    input.onfocus = () => input.select();
-    const row = el("div", "invbtns");
-    const share = el("button", "small primary", navigator.share ? "送る" : "コピー");
-    share.type = "button";
-    share.onclick = async () => {
-      const url = inviteLink();
-      if (!url) return;
-      try {
-        if (navigator.share) await navigator.share({ title: "共有スペースへの招待", text: "このリンクから参加してください", url });
-        else { await navigator.clipboard.writeText(url); toast("招待リンクをコピーしました"); }
-      } catch (e) { if (e && e.name !== "AbortError") { input.select(); toast("リンクを長押ししてコピーしてください"); } }
-    };
-    const renew = el("button", "small danger", "リンクを作り直す");
-    renew.type = "button";
-    renew.onclick = () => {
-      if (!confirm("リンクを作り直しますか？\n今までのリンクで参加している人は、入れなくなります（新しいリンクで参加し直せば、名前を選ぶだけで続きから使えます）。")) return;
-      updateDoc(sRef(), { inviteKey: randKey() }).then(() => toast("新しいリンクを作りました")).catch(saveError);
-    };
-    row.append(share, renew);
-    inv.append(input, row);
-    box.append(inv);
-  } else {
-    const meBox = el("section", "invite");
-    meBox.append(el("h2", "sh2", `${memberName(sh.me)}として参加中`));
-    const row = el("div", "invbtns");
-    const re = el("button", "small", "名前を選び直す");
-    re.type = "button";
-    re.onclick = () => setDoc(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), { key: sh.key, memberId: null }, { merge: true }).catch(saveError);
-    const leave = el("button", "small danger", "この端末で参加をやめる");
-    leave.type = "button";
-    leave.onclick = () => {
-      if (!confirm("この端末での参加をやめますか？（もう一度招待リンクを開けば参加できます）")) return;
-      try { localStorage.removeItem("planner.join"); } catch { /* 無視 */ }
-      joinInfo = null;
-      signOut(auth);
-    };
-    row.append(re, leave);
-    meBox.append(row);
-    box.append(meBox);
+  const btns = el("div", "invbtns");
+  const mk = el("button", "small" + (linked ? "" : " primary"), left > 0 ? "コードを作り直す" : linked ? "別のサーバーにつなぎ直す" : "連携コードを作る");
+  mk.type = "button";
+  mk.onclick = () => updateDoc(sRef(), { discordCode: linkCode(), discordCodeAt: serverTimestamp() }).catch(saveError);
+  btns.append(mk);
+  if (DISCORD_APP_ID) {
+    const add = el("a", "small btnlink", "Discordのサーバーに追加");
+    add.href = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(DISCORD_APP_ID)}&scope=applications.commands`;
+    add.target = "_blank";
+    add.rel = "noopener";
+    btns.append(add);
   }
+  if (linked) {
+    const off = el("button", "small danger", "連携を解除");
+    off.type = "button";
+    off.onclick = () => {
+      if (!confirm("Discordとの連携を解除しますか？\nDiscordのボタンが使えなくなります（名簿・○△×・メモは残ります。あとで連携し直せます）。")) return;
+      updateDoc(sRef(), { discordGuild: deleteField(), hostDiscordId: deleteField(), discordCode: deleteField(), discordCodeAt: deleteField() })
+        .then(() => toast("連携を解除しました")).catch(saveError);
+    };
+    btns.append(off);
+  }
+  dc.append(btns);
+  box.append(dc);
+
   const ros = el("section", "roster");
   ros.append(el("h2", "sh2", `名簿（${sh.members.size}人）`));
-  if (sh.host) ros.append(el("p", "lphint", "メンバーは下の「追加」から登録できます。長押しで名前の変更・削除。"));
+  ros.append(el("p", "lphint", "長押しで名前の変更・名簿から外す。"));
   const ul = el("ul");
   for (const [id, m] of sortedMembers()) {
     const li = el("li", "item member");
     const body = el("button", "body");
     body.type = "button";
-    body.append(el("span", "title", m.name + (id === "host" ? "（ホスト）" : "") + (id === sh.me ? "　← あなた" : "")));
-    if (sh.host) longPress(body, () => memberMenu(id));
+    body.append(el("span", "title", m.name + (id === "host" ? "（ホスト）" : "")));
+    if (m.discordId) body.append(el("span", "dtag", "Discord"));
+    longPress(body, () => memberMenu(id));
     li.append(body);
     ul.append(li);
   }
+  if (sh.members.size <= 1) ul.append(el("li", "empty", "Discordでボタンを押した人が、ここに並びます。"));
   ros.append(ul);
   box.append(ros);
 }
@@ -2004,11 +1940,9 @@ function dateMenu(id) {
 }
 
 // メンバー（名簿）のフォーム
-let mbdlg = { id: null, mode: "add" };
+let mbdlg = { id: null };
 function fillMemberForm(id) {
   const m = id ? sh.members.get(id) : null;
-  $("#memberHead").hidden = mbdlg.mode === "add";
-  $("#memberCancel").hidden = mbdlg.mode === "add";
   $("#sMemberName").value = m ? m.name || "" : "";
 }
 $("#memberForm").addEventListener("submit", (e) => {
@@ -2017,23 +1951,22 @@ $("#memberForm").addEventListener("submit", (e) => {
   const name = $("#sMemberName").value.trim().slice(0, 30);
   if (!name) return;
   if ([...sh.members].some(([id, m]) => m.name === name && id !== mbdlg.id)) { toast("同じ名前の人がもういます"); return; }
-  if (mbdlg.id) updateDoc(sRef("members", mbdlg.id), { name }).catch(saveError);
-  else addDoc(sCol("members"), { name, order: Date.now(), createdAt: serverTimestamp() }).catch(saveError);
-  if (mbdlg.mode === "add") { toast(`${name}さんを名簿に追加しました`); fillMemberForm(null); $("#sMemberName").focus(); }
-  else $("#memberDialog").close();
+  if (!mbdlg.id) return;
+  updateDoc(sRef("members", mbdlg.id), { name }).catch(saveError);
+  $("#memberDialog").close();
 });
 $("#memberCancel").onclick = () => $("#memberDialog").close();
 function memberMenu(id) {
   const m = sh.members.get(id);
   if (!m) return;
   openMenu(m.name, () => {
-    mbdlg = { id, mode: "edit" };
+    mbdlg = { id };
     $("#memberDialog").append($("#memberForm"));
     fillMemberForm(id);
     $("#memberDialog").showModal();
   }, () => {
     if (id === "host") { toast("ホストは名簿から外せません"); return; }
-    if (!confirm(`${m.name}さんを名簿から外しますか？（この人の○△×は数えられなくなります）`)) return;
+    if (!confirm(`${m.name}さんを名簿から外しますか？（この人の○△×は数えられなくなります。Discordでまたボタンを押すと、名簿に戻ります）`)) return;
     deleteDoc(sRef("members", id)).catch(saveError);
   });
 }

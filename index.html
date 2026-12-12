@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261213-1">
+<link rel="stylesheet" href="style.css?v=20261213-2">
 </head>
 <body>
 
@@ -22,12 +22,6 @@
   <p id="loginMsg" class="msg" role="alert"></p>
 </section>
 
-<!-- 招待リンクから開いたときの画面（ゲスト） -->
-<section id="joining" class="landing" hidden>
-  <h1>共有スペース</h1>
-  <p id="joinMsg">参加の準備をしています…</p>
-</section>
-
 <!-- ログイン後の画面 -->
 <div id="app" hidden>
   <header class="top wrap">
@@ -36,7 +30,6 @@
       <button id="weekFrom" type="button" class="toggle" aria-pressed="true" hidden>今日から</button>
     </div>
     <div class="me">
-      <span id="meName" class="mename" hidden></span>
       <button id="searchBtn" type="button" class="small iconbtn" aria-label="検索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
       <button id="sharedBtn" type="button" class="small sharedbtn" aria-pressed="false">共有スペース</button>
     </div>
@@ -92,7 +85,6 @@
       <button id="addKindShift" type="button" aria-pressed="false">シフト</button>
       <button id="addKindMemo" type="button" aria-pressed="false">メモ</button>
       <button id="addKindDate" type="button" aria-pressed="false" hidden>候補日</button>
-      <button id="addKindMember" type="button" aria-pressed="false" hidden>メンバー</button>
     </div>
     <div id="addHost" class="addhost"></div>
   </main>
@@ -333,6 +325,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261213-1"></script>
+<script type="module" src="app.js?v=20261213-2"></script>
 </body>
 </html>

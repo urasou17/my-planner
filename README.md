@@ -32,5 +32,21 @@
 無料の範囲の8割に近づくと通知は自動で止まり、アプリの背景が赤っぽい色になります（翌日・翌月に自動で再開）。
 
 ## 共有スペースの設定（最初に1回だけ）
-1. **匿名ログインを有効にする**: Firebase コンソール → 構築 → Authentication →「ログイン方法」→「新しいプロバイダを追加」→「匿名」→ 有効にして保存（ゲストが名前を選ぶだけで参加するため）
-2. **アクセス制限を反映する（Windows のコマンドプロンプト）**: このリポジトリのフォルダで `firebase deploy --only firestore`
+- **アクセス制限を反映する（Windows のコマンドプロンプト）**: このリポジトリのフォルダで `firebase deploy --only firestore`
+- 以前ゲスト用に有効にした「匿名ログイン」は、もう使いません（Firebase コンソール → Authentication →「ログイン方法」で無効にしてもかまいません）
+
+## Discord 連携の設定（最初に1回だけ）
+ほかの人は、Discord のチャット上のボタンで ○△× とメモを使います。
+
+1. **Discord のアプリを作る**: https://discord.com/developers/applications →「New Application」→ 名前（例: my-planner）→ 作成
+2. **公開してよい値を2つ控える**: 「General Information」の **Application ID** と **Public Key**（どちらも秘密ではない）→ `functions/discord-config.js` に入れて公開する（Claude に伝えれば入れてくれる）
+3. **サーバー側を反映する**: `firebase deploy --only firestore,functions`
+4. **Discord に受け取り先を登録する**: 「General Information」の **Interactions Endpoint URL** に
+   `https://asia-northeast1-my-planner-808b1.cloudfunctions.net/discord` を入れて「Save Changes」（Discord が自動で確認し、保存できれば成功）
+5. **コマンドを登録する**: 「Bot」→「Reset Token」で表示されたトークンをコピー → コマンドプロンプトで
+   `cd functions` → `node discord-setup.js` → トークンを貼り付けて Enter（トークンは保存されない。チャットやファイルには貼らない）
+6. **サーバーにアプリを追加する**: 5 の最後に出る URL を開き、使いたいサーバーを選んで「認証」
+7. **連携する**: アプリの共有スペース →「メンバー」→「連携コードを作る」→ Discord のチャンネルで `/連携` と入力し、「コード」に貼り付けて送信
+8. **使う**: チャンネルで `/日程`（日程調整のパネル）、`/メモ`（共有メモ）
+
+- 「Installation」の「Public Bot」はオフにしておくと、ほかの人が勝手にサーバーへ追加できなくなります（追加されても、連携していないサーバーでは何もできません）

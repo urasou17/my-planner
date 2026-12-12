@@ -4,7 +4,7 @@
 - 持ち主専用のスケジュール・タスク管理Webアプリ。スマホとPCの両方で使い、データはクラウドで同期する。
 - 公開先: https://urasou17.github.io/my-planner/ （GitHub Pages。main ブランチへの push で自動的に反映される）
 - データの保存: Firebase（プロジェクトID: `my-planner-808b1`）
-  - ログイン: Firebase Authentication の Google ログイン（ホスト＝持ち主）と匿名ログイン（共有スペースのゲスト）
+  - ログイン: Firebase Authentication の Google ログイン（持ち主だけ）。以前のゲスト用の匿名ログインは使わない（残っていたらログアウトさせる）
   - 保存先: Cloud Firestore。`users/{ログインした人のuid}/...` の下だけを使う
   - アクセス制限: `firestore.rules`（自分のデータだけ読み書きできる）。変更したら `firebase deploy --only firestore` で反映する（持ち主のPCで実行）
   - 料金プラン: Blaze（通知に Cloud Functions を使うため）。予算アラートは100円
@@ -28,10 +28,13 @@
 - メモ: タイトルと本文の自由なメモ（通知なし）。押すと本文が開く（もう一度押すと閉じる）。以前のサブスクは、開いたときに金額・支払日を本文に書き写した普通のメモに変える
 - 繰り返しタスク（毎日／平日／毎週／毎月）は、完了にすると次の回を自動で作る。完了を取り消すと、自動で作った次の回（未完了なら）を消す。毎週は曜日の複数選択と間隔（1〜4週ごと）を選べる
 - 共有スペース: 右上の「共有スペース」で切り替え（背景が緑、タブは 日程調整／追加／メモ／メンバー）。共有スペースは1つ（`spaces/{持ち主のuid}`）
-  - ホストが名簿を作り、招待リンク（`…/#join=スペースID.鍵`）を送る。ゲストは匿名ログインして名簿から名前を選ぶだけ。ゲストには共有スペースだけが見える
+  - アプリを使うのはホスト（持ち主）だけ。ほかの人は **Discord のチャット上のボタン** で ○△× とメモだけを使う（招待リンク・名前選びは廃止）
+  - Discord: `functions/discord.js`（Cloud Functions の `discord`。Discord の Interactions Endpoint）。コマンドは /日程（みんなに見えるパネル：集計・★・○△×を付ける／だれが何？／メモ／最新にする）、/メモ（本人だけに見えるメモ一覧。書く・編集・削除はモーダル）、/連携（ホスト用）。ボットのトークンはサーバーに置かない（コマンド登録の1回だけ、持ち主のPCで `node discord-setup.js` に貼る）
+  - Discord で初めて操作した人は、表示名（サーバーのニックネーム優先）で名簿に自動追加（`members/d_DiscordのID`）。名前はホストがあとで変えられ、上書きしない。/連携 を実行した人はホスト（`members/host`）として扱う
+  - 連携: メンバー画面で連携コード（8文字・30分有効）を作り、Discord で `/連携 コード:…`。サーバーが `discordGuilds/{サーバーID}` と `spaces` の `discordGuild` を両方確かめる。解除はアプリから
+  - Discord の○△×は「○の日／△の日／×の日」の3つの選択メニュー（今の印が選ばれた状態で出る。外すと消える。25日まで）。チャンネルのパネルは「🔄 最新にする」で更新
   - 日程調整: 候補日はホストだけ追加・編集・削除。追加はカレンダーで複数の日をまとめて選ぶ（タップ・なぞる、月をまたいでOK）、編集は1日ずつ。○△×は各自が自分の分だけ。うっかり変わらないよう「○△×を変更する」を押している間だけ変えられる（「変更を終える」か画面を離れると元に戻る）。表示は「カレンダー」（初期。候補日をタップで ○→△→×→空、指でなぞると同じ印をまとめて付ける。指を離したときに保存）と「○の多い順」（同じなら△、過ぎた日は下）
   - 共有メモ: だれでも追加。編集・削除は書いた人とホスト
-  - リンクを作り直す（鍵を変える）と、古いリンクのゲストは入れなくなる（新しいリンクで名前を選び直せば続きから使える）
   - ログアウトは個人のメモ画面の一番下
 - 今後の予定: ① ToDoリスト（できた）→ ② カレンダー表示（できた）→ ③ バイトのシフト管理（下のタブに追加する想定）
 
@@ -60,7 +63,8 @@
   - 日程調整のカレンダー: 「変更する」を押す前はタップしても変わらない。押したあとはタップで切り替え、マウスでも指でもなぞってまとめて付けられる
   - 候補日の追加: カレンダーで複数選んでまとめて追加。既にある日・過ぎた日は選べない
   - ライト／ダーク、スマホ縦・横、PC で表示が崩れない
-  - 共有スペース: ホスト（名簿・候補日・リンク作り直し）とゲスト（招待リンク→名前を選ぶ→○△×・メモ）の両方。ゲストは人のメモ・候補日を編集できない。匿名ログインが無効／古いリンク／ルール未反映のときに案内が出る
+  - 共有スペース: ホスト（候補日・○△×・メモ・名簿の名前変更／外す・Discord連携コード・連携解除）。ルール未反映のときに案内が出る
+  - Discord 側は `cd functions && npm test`（偽のデータベースで、署名・/連携・○△×・メモ・名簿の自動追加を試す）。本物の Discord での確認は持ち主にお願いする
 - 通知のサーバー側のテスト: `cd functions && npm install && npm test`（偽のデータベースで試す）
 - 本当の同期・本当の通知の確認は持ち主にお願いする（スマホとPCで同じアカウントでログインして、片方の変更がもう片方に出るか／iPhoneに通知が届くか）。
 
@@ -71,7 +75,7 @@
 - `firestore.rules` … Firestore のアクセス制限
 - `firestore.indexes.json` … 通知の検索に使う索引
 - `firebase-messaging-sw.js` … 通知を受け取る Service Worker
-- `functions/` … 通知を送るサーバー側プログラム（`index.js` はつなぐだけ、中身は `lib.js`、テストは `test/`）
+- `functions/` … サーバー側プログラム（`index.js` はつなぐだけ。通知の中身は `lib.js`、Discord は `discord.js`、Discord の公開値は `discord-config.js`、コマンド登録は `discord-setup.js`、テストは `test/`）
 - `firebase.json`, `.firebaserc` … `firebase deploy` 用の設定
 - `manifest.webmanifest`, `icons/` … スマホのホーム画面に追加したときの名前とアイコン
 
@@ -98,11 +102,12 @@
   - `kind`: `"note"`（メモ）または `"sub"`（サブスク）／`title`（100字まで）／`body`（2000字まで）／`createdAt`, `updatedAt`
   - いまは `kind` は `"note"` だけ。以前のサブスク（`"sub"`）の `amount` などの項目が残っていることがあるが、使っていない
 - `users/{uid}/tokens/{トークン}` … 通知を届ける端末の登録（`token`, `ua`, `updatedAt`）
-- `spaces/{ホストのuid}` … 共有スペース（`hostUid`, `name`, `inviteKey`: 招待リンクの鍵, `createdAt`）
-  - `members/{id}` … 名簿（`name`, `order`）。ホスト自身は `members/host`
-  - `sessions/{参加した人のuid}` … 参加の記録（`key`: 参加したときの鍵, `memberId`: 選んだ名前）
+- `spaces/{ホストのuid}` … 共有スペース（`hostUid`, `name`, `createdAt`。Discord: `discordCode`, `discordCodeAt`: 連携コード／`discordGuild`: 連携したサーバーのID／`hostDiscordId`: /連携 した人。古い `inviteKey` は使っていない）
+  - `members/{id}` … 名簿（`name`, `order`）。ホスト自身は `members/host`。Discord から自動で入った人は `d_DiscordのID`（`discordId` あり）
+  - （以前の `sessions/…` は使っていない）
   - `dates/{id}` … 候補日（`date`, `note`, `answers`: { 名簿のID: "o" / "t" / "x" }）
   - `memos/{id}` … 共有メモ（`title`, `body`, `createdBy`: 名簿のID, `createdAt`, `updatedAt`）
+- `discordGuilds/{DiscordのサーバーID}` … どの共有スペースにつながっているか（`sid`）。サーバーだけが使う
 - `status/notify` … 通知が止まっているか（`paused`, `scope`: day/month, `until`）。サーバーだけが書く
 - `system/usage-d-日付`, `system/usage-m-月` … サーバーが使った量の記録（アプリからは読めない）
 - カレンダーには、予定と「期限のあるタスク」の両方を表示する
