@@ -1533,6 +1533,7 @@ function renderShared() {
   renderSDates();
   renderSMemos();
   renderSMembers();
+  if (view === "add" && addKind === "date" && ddlg.mode === "add") renderDatePicker(); // 追加した日を「候補」と表示
 }
 
 // 日程調整の表示：カレンダー（タップ・なぞって○△×）か、○の多い順の一覧
@@ -1853,14 +1854,112 @@ function renderSMembers() {
 let ddlg = { id: null, mode: "add" };
 function fillDateForm(id) {
   const d = id ? sh.dates.get(id) : null;
-  $("#dateHead").hidden = ddlg.mode === "add";
-  $("#dateCancel").hidden = ddlg.mode === "add";
+  const add = ddlg.mode === "add";
+  $("#dateHead").hidden = add;
+  $("#dateCancel").hidden = add;
+  $("#sDateSingle").hidden = add;   // 編集は1日ずつ
+  $("#sDateMulti").hidden = !add;   // 追加はカレンダーでまとめて選ぶ
   $("#sDate").value = d ? d.date || "" : "";
   $("#sDateNote").value = d ? d.note || "" : "";
+  if (add) { pickSel.clear(); pickMonth = null; renderDatePicker(); }
 }
+
+// 候補日をカレンダーでまとめて選ぶ（タップで選ぶ／外す、なぞると同じ動きをまとめて）
+const pickSel = new Set();
+let pickMonth = null;
+function renderDatePicker() {
+  const box = $("#sDatePick");
+  box.textContent = "";
+  const today = ymd(new Date());
+  const taken = new Set([...sh.dates.values()].map((d) => d.date));
+  if (!pickMonth) { const t = new Date(); pickMonth = new Date(t.getFullYear(), t.getMonth(), 1); }
+  const nav = el("div", "calbar pcnav");
+  const mk = (txt, label, dir) => {
+    const b = el("button", "", txt);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.onclick = () => { pickMonth = new Date(pickMonth.getFullYear(), pickMonth.getMonth() + dir, 1); renderDatePicker(); };
+    return b;
+  };
+  nav.append(mk("‹", "前の月", -1), el("h2", null, `${pickMonth.getFullYear()}年${pickMonth.getMonth() + 1}月`), mk("›", "次の月", 1));
+  box.append(nav);
+  const grid = el("div", "pollcal dpick");
+  for (let i = 0; i < 7; i++) grid.append(el("div", "wd" + (i === 0 ? " sun" : i === 6 ? " sat" : ""), WEEK[i]));
+  const first = pickMonth;
+  const start = addDays(first, -first.getDay());
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  const weeks = Math.ceil((first.getDay() + last.getDate()) / 7);
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(start, i);
+    const key = ymd(d);
+    const ok = key >= today && !taken.has(key);
+    const c = el(ok ? "button" : "div", "pc dc" + (taken.has(key) ? " taken" : "") + (key < today ? " past" : "") + (pickSel.has(key) ? " sel" : "")
+      + (key === today ? " today" : "") + (d.getMonth() !== first.getMonth() ? " other" : "") + (d.getDay() === 0 ? " sun" : d.getDay() === 6 ? " sat" : ""));
+    c.append(el("span", "pcnum", String(d.getDate())));
+    c.append(el("span", "pcmark", taken.has(key) ? "候補" : pickSel.has(key) ? "✓" : ""));
+    if (ok) {
+      c.type = "button";
+      c.dataset.day = key;
+      c.setAttribute("aria-pressed", String(pickSel.has(key)));
+      c.setAttribute("aria-label", `${dueLabel(key)}を候補に${pickSel.has(key) ? "選んでいます" : "する"}`);
+      c.addEventListener("click", (e) => { if (e.detail === 0) { togglePick(key, !pickSel.has(key)); renderDatePicker(); } });
+    }
+    grid.append(c);
+  }
+  let drag = null;
+  const target = (x, y) => {
+    const t = document.elementFromPoint(x, y);
+    const c = t && t.closest("button.dc");
+    return c && grid.contains(c) ? c : null;
+  };
+  const paint = (c) => {
+    if (drag.seen.has(c.dataset.day)) return;
+    drag.seen.add(c.dataset.day);
+    togglePick(c.dataset.day, drag.on);
+    c.classList.toggle("sel", drag.on);
+    c.querySelector(".pcmark").textContent = drag.on ? "✓" : "";
+  };
+  grid.addEventListener("pointerdown", (e) => {
+    if (e.button > 0) return;
+    const c = target(e.clientX, e.clientY);
+    if (!c) return;
+    e.preventDefault();
+    drag = { on: !pickSel.has(c.dataset.day), seen: new Set() };
+    paint(c);
+    try { grid.setPointerCapture(e.pointerId); } catch { /* 無視 */ }
+  });
+  grid.addEventListener("pointermove", (e) => { if (drag) { const c = target(e.clientX, e.clientY); if (c) paint(c); } });
+  const end = () => { if (drag) { drag = null; syncPickInfo(); } };
+  grid.addEventListener("pointerup", end);
+  grid.addEventListener("pointercancel", end);
+  grid.addEventListener("lostpointercapture", end);
+  box.append(grid);
+  syncPickInfo();
+}
+function togglePick(day, on) { if (on) pickSel.add(day); else pickSel.delete(day); }
+function syncPickInfo() {
+  const days = [...pickSel].sort();
+  $("#sDatePickInfo").textContent = days.length
+    ? `選んだ日（${days.length}日）：${days.map(dueLabel).join("、")}`
+    : "まだ選んでいません";
+}
+
 $("#dateForm").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!sh.host || !sh.sid) return;
+  if (ddlg.mode === "add") {
+    // まとめて追加
+    const taken = new Set([...sh.dates.values()].map((d) => d.date));
+    const days = [...pickSel].filter((d) => !taken.has(d)).sort();
+    if (!days.length) { toast("候補日をカレンダーで選んでください"); return; }
+    const note = $("#sDateNote").value.trim().slice(0, 30);
+    for (const date of days) addDoc(sCol("dates"), { date, note, answers: {}, createdAt: serverTimestamp() }).catch(saveError);
+    toast(`${days.length}日を候補に追加しました`);
+    pickSel.clear();
+    $("#sDateNote").value = "";
+    renderDatePicker();
+    return;
+  }
   const date = $("#sDate").value;
   if (!date) { toast("候補日を入れてください"); return; }
   if ([...sh.dates].some(([id, d]) => d.date === date && id !== ddlg.id)) { toast("その日はもう候補に入っています"); return; }

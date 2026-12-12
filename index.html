@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261212-6">
+<link rel="stylesheet" href="style.css?v=20261212-7">
 </head>
 <body>
 
@@ -278,9 +278,16 @@
 <dialog id="dateDialog">
   <form id="dateForm" method="dialog">
     <h2 id="dateHead">候補日を編集</h2>
-    <label for="sDate">候補日</label>
-    <input id="sDate" type="date" required>
-    <label for="sDateNote">ひとこと（なくてもOK）</label>
+    <div id="sDateSingle">
+      <label for="sDate">候補日</label>
+      <input id="sDate" type="date">
+    </div>
+    <div id="sDateMulti">
+      <label>候補日（タップで選ぶ・指でなぞるとまとめて選べます）</label>
+      <div id="sDatePick"></div>
+      <p id="sDatePickInfo" class="hint"></p>
+    </div>
+    <label for="sDateNote">ひとこと（なくてもOK・選んだ日すべてに付きます）</label>
     <input id="sDateNote" type="text" maxlength="30" placeholder="例：夜から" autocomplete="off">
     <div class="acts">
       <button id="dateCancel" type="button">キャンセル</button>
@@ -326,6 +333,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261212-6"></script>
+<script type="module" src="app.js?v=20261212-7"></script>
 </body>
 </html>

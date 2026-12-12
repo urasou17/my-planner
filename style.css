@@ -463,3 +463,13 @@ button.pc.cand { cursor: pointer; }
 .pclegend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-top: 8px; font-weight: 700; }
 .pccntl { color: var(--muted); font-weight: 400; margin-left: auto; }
 .pc.today .pcnum, .pc.today.sun .pcnum, .pc.today.sat .pcnum { color: var(--on-accent); }
+
+/* 候補日をまとめて選ぶカレンダー */
+.dpick .pc { min-height: 46px; }
+.dpick button.pc { background: var(--panel); border-color: var(--line); color: var(--ink); }
+.dpick .pc.sel { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.dpick .pc.sel .pcnum { color: var(--on-accent); }
+.dpick .pc.taken { background: var(--panel); opacity: .6; }
+.dpick .pc.taken .pcmark { font-size: 10px; color: var(--ok); font-weight: 700; }
+.dpick .pcmark { font-size: 16px; min-height: 18px; }
+#sDatePickInfo { margin-top: 6px; }
