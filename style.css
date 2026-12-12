@@ -297,3 +297,9 @@ input[type=number] {
 .actsheet { width: min(360px, calc(100% - 32px)); padding: 14px; }
 .actsheet button { display: block; width: 100%; margin-top: 8px; padding: 12px; font-size: 16px; }
 .acttitle { margin: 0 0 4px; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+
+/* メモの本文を開く */
+.item.memo .body { justify-content: space-between; }
+.mfull { font-size: 14px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; font-weight: 400; line-height: 1.6; }
+.mchev { font-size: 10px; color: var(--muted); flex: none; align-self: flex-start; padding-top: 4px; }
+.item.memo.open { border-color: rgba(47, 111, 228, .4); }

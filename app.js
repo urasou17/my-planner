@@ -890,6 +890,7 @@ $("#itemDelete").onclick = () => {
 // ---------- メモ ----------
 const yen = (n) => `¥${Math.round(Number(n) || 0).toLocaleString("ja-JP")}`;
 const migrating = new Set(); // サブスク（廃止）を普通のメモに変えている途中のもの
+const openMemos = new Set();  // 本文を開いているメモ
 
 function renderMemos() {
   const list = $("#memoList");
@@ -917,15 +918,27 @@ function renderMemos() {
   const ul = el("ul");
   for (const [id, m] of notes) {
     const li = el("li", "item memo note");
+    const isOpen = openMemos.has(id);
+    if (isOpen) li.classList.add("open");
     const body = el("button", "body lp");
     body.type = "button";
-    body.setAttribute("aria-label", `メモ「${m.title}」（長押しで編集・削除）`);
+    body.setAttribute("aria-expanded", String(isOpen));
+    body.setAttribute("aria-label", `メモ「${m.title}」（押すと本文を${isOpen ? "閉じる" : "開く"}・長押しで編集・削除）`);
     const left = el("span", "mleft");
     left.append(el("span", "title", m.title || ""));
-    const preview = (m.body || "").replace(/\s+/g, " ").trim();
-    if (preview) left.append(el("span", "minfo", preview.slice(0, 80)));
-    body.append(left);
+    const text = m.body || "";
+    if (isOpen) left.append(el("span", "mfull", text || "（本文なし）"));
+    else {
+      const preview = text.replace(/\s+/g, " ").trim();
+      if (preview) left.append(el("span", "minfo", preview.slice(0, 80)));
+    }
+    body.append(left, el("span", "mchev", isOpen ? "▲" : "▼"));
     longPress(body, () => memoMenu(id));
+    // 押すと本文を開く・閉じる
+    body.addEventListener("click", () => {
+      if (openMemos.has(id)) openMemos.delete(id); else openMemos.add(id);
+      renderMemos();
+    });
     li.append(body);
     ul.append(li);
   }
@@ -1032,8 +1045,11 @@ function longPress(target, fn) {
   // PCの右クリック（スマホの長押しで出ることもある）
   target.addEventListener("contextmenu", (e) => { e.preventDefault(); clear(); if (!fired) { fired = true; fn(); } });
   target.addEventListener("click", (e) => {
-    if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; return; }
-    if (e.detail === 0) fn(); // キーボード（Enter）で押したときもメニューを出す
+    if (fired) { e.preventDefault(); e.stopImmediatePropagation(); fired = false; return; }
+  });
+  // キーボードでは、メニューキー（または Shift+F10）でメニューを出す
+  target.addEventListener("keydown", (e) => {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); fn(); }
   });
 }
 let act = null;
