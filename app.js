@@ -342,8 +342,10 @@ const VIEWS = {
   smembers: { main: "#sMembersView", tab: "#tabSMembers", title: "メンバー", shared: true }
 };
 let mode = "personal"; // "personal"（個人）または "shared"（共有スペース）
+let sdEdit = false; // 日程調整：「変更する」を押している間だけ○△×を変えられる（うっかり触っても変わらない）
 let view = VIEWS[store.get("planner.view")] && !VIEWS[store.get("planner.view")].shared ? store.get("planner.view") : "tasks";
 function showView(v) {
+  if (v !== "sdates") sdEdit = false; // 画面を離れたら、変更できない状態に戻す
   view = v;
   if (v !== "add") store.set(mode === "shared" ? "planner.sview" : "planner.view", v);
   for (const [key, x] of Object.entries(VIEWS)) {
@@ -358,7 +360,7 @@ $("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
 $("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); renderSchedule(); };
 $("#tabAdd").onclick = () => { showView("add"); syncWeekFromBtn(); openAdd(null); };
 $("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
-$("#tabSDates").onclick = () => showView("sdates");
+$("#tabSDates").onclick = () => { showView("sdates"); renderSDates(); };
 $("#tabSMemo").onclick = () => showView("smemo");
 $("#tabSMembers").onclick = () => showView("smembers");
 $("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
@@ -1582,7 +1584,7 @@ function renderPollCal(box) {
     const key = ymd(d);
     const hit = byDay.get(key);
     const past = key < today;
-    const c = el(hit && !past && sh.me ? "button" : "div", "pc" + (hit ? " cand" : "") + (past ? " past" : "") + (key === today ? " today" : "")
+    const c = el(hit && !past && sh.me && sdEdit ? "button" : "div", "pc" + (hit ? " cand" : "") + (past ? " past" : "") + (key === today ? " today" : "")
       + (d.getMonth() !== first.getMonth() ? " other" : "") + (d.getDay() === 0 ? " sun" : d.getDay() === 6 ? " sat" : ""));
     c.append(el("span", "pcnum", String(d.getDate())));
     if (hit) {
@@ -1656,10 +1658,21 @@ function renderSDates() {
   list.textContent = "";
   $("#sdModeCal").setAttribute("aria-pressed", String(sdMode === "cal"));
   $("#sdModeList").setAttribute("aria-pressed", String(sdMode === "list"));
-  $("#sDatesHint").textContent = sdMode === "cal"
-    ? (sh.me ? "候補日をタップすると ○→△→×→空 の順に切り替わります。指でなぞると、同じ印をまとめて付けられます" : "名前を選ぶと、○△×を付けられます")
-    : "○の多い順に並びます。日付を押すと、だれが○△×か見られます";
+  $("#sDatesHint").textContent = !sh.me ? "名前を選ぶと、○△×を付けられます"
+    : !sdEdit ? "○△×を変えるときは「変更する」を押してください"
+    : sdMode === "cal" ? "候補日をタップすると ○→△→×→空 の順に切り替わります。指でなぞると、同じ印をまとめて付けられます"
+    : "自分の○△×を押して変えられます";
   if (sh.error) { list.append(el("p", "msg", sh.error)); return; }
+  if (sh.me && sh.dates.size) {
+    const bar = el("div", "editbar" + (sdEdit ? " on" : ""));
+    if (sdEdit) bar.append(el("span", "editnow", "変更中"));
+    const b = el("button", "small" + (sdEdit ? "" : " primary"), sdEdit ? "変更を終える" : "○△×を変更する");
+    b.type = "button";
+    b.id = "sdEditBtn";
+    b.onclick = () => { sdEdit = !sdEdit; renderSDates(); if (!sdEdit) toast("変更を終えました"); };
+    bar.append(b);
+    list.append(bar);
+  }
   if (sdMode === "cal" && sh.dates.size) { renderPollCal(list); return; }
   const today = ymd(new Date());
   const rows = [...sh.dates].map(([id, d]) => {
@@ -1695,8 +1708,14 @@ function renderSDates() {
     if (sh.host) longPress(body, () => dateMenu(id));
     li.append(body);
     if (!past) first = false; // 「いちばん多い」は先頭の1件だけ
-    // 自分の○△×
-    if (sh.me && !past) {
+    // 自分の○△×（「変更する」を押しているときだけ変えられる）
+    if (sh.me && !past && !sdEdit) {
+      const mine = (d.answers || {})[sh.me];
+      const ans = el("div", "ans");
+      ans.append(el("span", "anslabel", "あなた"), el("span", "ansro a" + (mine || "n"), mine ? MARK[mine] : "未回答"));
+      li.append(ans);
+    }
+    if (sh.me && !past && sdEdit) {
       const mine = (d.answers || {})[sh.me];
       const ans = el("div", "ans");
       ans.append(el("span", "anslabel", "あなた"));

@@ -473,3 +473,11 @@ button.pc.cand { cursor: pointer; }
 .dpick .pc.taken .pcmark { font-size: 10px; color: var(--ok); font-weight: 700; }
 .dpick .pcmark { font-size: 16px; min-height: 18px; }
 #sDatePickInfo { margin-top: 6px; }
+
+/* 日程調整：変更するボタン */
+.editbar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: 0 0 6px; }
+.editbar.on { background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid var(--accent); border-radius: 10px; padding: 6px 8px 6px 12px; }
+.editnow { font-size: 13px; font-weight: 700; color: var(--accent); margin-right: auto; }
+.ansro { font-size: 18px; font-weight: 700; }
+.ansro.an { font-size: 12px; font-weight: 400; color: var(--muted); }
+:root.shared .editbar.on ~ .pollcal { outline: 2px dashed var(--accent); outline-offset: 3px; border-radius: 8px; }
