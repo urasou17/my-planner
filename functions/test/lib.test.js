@@ -215,5 +215,48 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     assert.equal(db.data.get("users/u1/memos/s2").nextDate, "2027-01-15");
   });
 
+  await test("自由な通知タイミング：選んだタイミングで予約、日時で知らせる", async () => {
+    // 締め切り 12/13 18:00、「1日前」と「前日の夜9時（=21時間前）」と「30分前」
+    const at = L.jstMs("2026-12-13", "18:00");
+    const { db, core, queued, sent } = setup(at - 1440 * M - 30 * M); // 12/12 17:30
+    db.data.set("users/u1/tokens/good", { token: "good" });
+    db.data.set("users/u1/tasks/a", { title: "レポート", notify: true, dueTime: "18:00", offsets: [1440, 1260, 30], at: Ts.fromMillis(at) });
+    db.data.set("users/u1/tasks/b", { title: "古いデータ", notify: true, dueTime: "18:00", at: Ts.fromMillis(T0 + 90 * M) }); // offsets なし→1時間前・5分前
+    await core.runSchedule();
+    const got = queued.map((q) => `${q.d.id}:${q.d.offset}`).sort();
+    assert.deepEqual(got, ["a:1440"]); // 1日前（12/12 18:00）だけが次の約1時間に入る
+    assert.equal((await core.handleSend(queued[0].d)).sent, 1);
+    assert.equal(sent[0].notification.title, "明日 18:00 締め切り");
+    assert.equal(sent[0].notification.body, "レポート");
+    assert.equal(L.messageFor("tasks", { title: "x", dueTime: "18:00" }, 30, at).title, "締め切りまであと30分");
+    assert.equal(L.messageFor("events", { title: "x", start: "18:00" }, 1260, at).title, "明日 18:00から予定があります");
+    assert.equal(L.durLabel(90), "1時間30分");
+    // 選ばれていないタイミングの古い予約は送らない
+    assert.equal((await core.handleSend({ ...queued[0].d, offset: 60 })).sent, 0);
+  });
+
+  await test("繰り返しの予定：曜日・間隔どおりに次の回を求める", () => {
+    const ev = { date: "2026-12-14", start: "10:00", repeat: "weekly", repeatDays: [1, 3], repeatEvery: 2, repeatAnchor: "2026-12-14" };
+    assert.equal(L.occursOn(ev, "2026-12-16"), true);   // 同じ週の水
+    assert.equal(L.occursOn(ev, "2026-12-21"), false);  // 次の週はお休み
+    assert.equal(L.occursOn(ev, "2026-12-28"), true);
+    const after = L.jstMs("2026-12-16", "10:05");
+    assert.equal(L.ymdJst(L.nextOccurrenceMs(ev, after)), "2026-12-28");
+    assert.equal(L.occursOn({ date: "2026-01-31", repeat: "monthly" }, "2026-02-28"), true);
+    assert.equal(L.occursOn({ date: "2026-12-12", repeat: "weekdays" }, "2026-12-13"), false);
+  });
+
+  await test("繰り返しの予定：終わった回の通知時刻を次の回へ進め、その通知も予約する", async () => {
+    const now = L.jstMs("2026-12-14", "09:30");
+    const { db, core, queued } = setup(now);
+    db.data.set("users/u1/events/r", { title: "ゼミ", date: "2026-12-07", start: "10:00", repeat: "weekly", repeatDays: [1], notify: true, rec: true, offsets: [60, 5], at: Ts.fromMillis(L.jstMs("2026-12-07", "10:00")) });
+    db.data.set("users/u1/events/x", { title: "単発", date: "2026-12-01", start: "10:00", notify: true, at: Ts.fromMillis(L.jstMs("2026-12-01", "10:00")) });
+    const r = await core.runSchedule();
+    assert.equal(r.advanced, 1);
+    assert.equal(db.data.get("users/u1/events/r").at.toMillis(), L.jstMs("2026-12-14", "10:00"));
+    assert.equal(db.data.get("users/u1/events/x").at.toMillis(), L.jstMs("2026-12-01", "10:00")); // 単発は動かさない
+    assert.deepEqual(queued.map((q) => q.d.offset).sort((a, b) => a - b), [5]); // 9:55 の5分前だけが次の約1時間（1時間前の9:00は過ぎた）
+  });
+
   console.log(`\n${passed} 件すべて成功`);
 })().catch((e) => { console.error(e); process.exit(1); });

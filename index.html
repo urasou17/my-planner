@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261212-4">
+<link rel="stylesheet" href="style.css?v=20261212-5">
 </head>
 <body>
 
@@ -37,6 +37,7 @@
     </div>
     <div class="me">
       <span id="meName" class="mename" hidden></span>
+      <button id="searchBtn" type="button" class="small iconbtn" aria-label="検索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
       <button id="sharedBtn" type="button" class="small sharedbtn" aria-pressed="false">共有スペース</button>
     </div>
   </header>
@@ -78,6 +79,7 @@
         <button id="modeWeek" type="button" aria-pressed="false">週</button>
       </div>
     </div>
+    <div id="shiftSum" class="shiftsum" hidden></div>
     <div id="calGrid"></div>
     <p class="lphint">日付を押すと、その日のスケジュールが開きます</p>
   </main>
@@ -87,6 +89,7 @@
     <div id="addKind" class="seg wide" role="group" aria-label="追加するもの">
       <button id="addKindTask" type="button" aria-pressed="true">タスク</button>
       <button id="addKindEvent" type="button" aria-pressed="false">予定</button>
+      <button id="addKindShift" type="button" aria-pressed="false">シフト</button>
       <button id="addKindMemo" type="button" aria-pressed="false">メモ</button>
       <button id="addKindDate" type="button" aria-pressed="false" hidden>候補日</button>
       <button id="addKindMember" type="button" aria-pressed="false" hidden>メンバー</button>
@@ -165,6 +168,40 @@
     <div id="dueTimeBox">
       <label for="itemDueTime">締め切り時刻（空欄なら時刻なし）</label>
       <input id="itemDueTime" type="time">
+    </div>
+    <div id="timeBox">
+      <label class="check" id="allDayLabel"><input id="itemAllDay" type="checkbox"> 終日</label>
+      <div id="timeRow" class="timerow">
+        <input id="itemStart" type="time" aria-label="開始時刻">
+        <span>〜</span>
+        <input id="itemEnd" type="time" aria-label="終了時刻">
+      </div>
+    </div>
+    <div id="shiftBox">
+      <p class="hint">終了が開始より前なら、次の日まで（日またぎ）として計算します</p>
+      <div class="row2">
+        <div>
+          <label for="itemBreak">休憩（分）</label>
+          <input id="itemBreak" type="number" inputmode="numeric" min="0" max="600" step="5" value="0">
+        </div>
+        <div>
+          <label for="itemWage">時給（円）</label>
+          <input id="itemWage" type="number" inputmode="numeric" min="0" max="100000" step="1" placeholder="例：1100">
+        </div>
+      </div>
+    </div>
+    <div id="colorBox">
+      <label>色</label>
+      <div class="colors" role="group" aria-label="色">
+        <button type="button" data-color="blue" aria-label="青" aria-pressed="false"></button>
+        <button type="button" data-color="green" aria-label="緑" aria-pressed="false"></button>
+        <button type="button" data-color="orange" aria-label="オレンジ" aria-pressed="false"></button>
+        <button type="button" data-color="red" aria-label="赤" aria-pressed="false"></button>
+        <button type="button" data-color="purple" aria-label="紫" aria-pressed="false"></button>
+        <button type="button" data-color="gray" aria-label="グレー" aria-pressed="false"></button>
+      </div>
+    </div>
+    <div id="repeatBox">
       <label for="itemRepeat">繰り返し</label>
       <select id="itemRepeat">
         <option value="">なし</option>
@@ -190,17 +227,25 @@
           <option value="4">4週ごと</option>
         </select>
       </div>
+      <p id="repeatHint" class="hint"></p>
     </div>
-    <div id="timeBox">
-      <label class="check"><input id="itemAllDay" type="checkbox"> 終日</label>
-      <div id="timeRow" class="timerow">
-        <input id="itemStart" type="time" aria-label="開始時刻">
-        <span>〜</span>
-        <input id="itemEnd" type="time" aria-label="終了時刻">
+    <div id="subtaskBox">
+      <label for="itemSubs">小さなチェックリスト（1行に1つ・なくてもOK）</label>
+      <textarea id="itemSubs" rows="3" maxlength="2000" placeholder="例：資料を集める&#10;下書きを書く"></textarea>
+    </div>
+    <div id="notifyBox">
+      <label class="check"><input id="itemNotify" type="checkbox" checked> 通知する</label>
+      <div id="offsBox" class="offs" role="group" aria-label="通知のタイミング（4つまで）">
+        <button type="button" data-off="5" aria-pressed="false">5分前</button>
+        <button type="button" data-off="15" aria-pressed="false">15分前</button>
+        <button type="button" data-off="30" aria-pressed="false">30分前</button>
+        <button type="button" data-off="60" aria-pressed="false">1時間前</button>
+        <button type="button" data-off="180" aria-pressed="false">3時間前</button>
+        <button type="button" data-off="1440" aria-pressed="false">1日前</button>
+        <button type="button" data-off="eve" aria-pressed="false">前日の夜9時</button>
       </div>
+      <p id="notifyHint" class="hint"></p>
     </div>
-    <label class="check"><input id="itemNotify" type="checkbox" checked> 通知する（1時間前・5分前）</label>
-    <p id="notifyHint" class="hint"></p>
     <div class="acts">
       <button id="itemDelete" type="button" class="danger">削除</button>
       <button id="itemCancel" type="button">キャンセル</button>
@@ -253,6 +298,15 @@
   </form>
 </dialog>
 
+<!-- 検索 -->
+<dialog id="searchDialog" class="searchdlg">
+  <div class="searchbar">
+    <input id="searchInput" type="search" placeholder="タスク・予定・メモをさがす" aria-label="検索" autocomplete="off">
+    <button id="searchClose" type="button" class="small">閉じる</button>
+  </div>
+  <div id="searchResults"></div>
+</dialog>
+
 <!-- 長押しで出るメニュー -->
 <dialog id="actDialog" class="actsheet">
   <p id="actTitle" class="acttitle"></p>
@@ -262,6 +316,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261212-4"></script>
+<script type="module" src="app.js?v=20261212-5"></script>
 </body>
 </html>
