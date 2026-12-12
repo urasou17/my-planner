@@ -304,7 +304,7 @@ function showView(v) {
   window.scrollTo(0, 0);
 }
 $("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
-$("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); scrolledDay = null; renderSchedule(); };
+$("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); renderSchedule(); };
 $("#tabAdd").onclick = () => { showView("add"); syncWeekFromBtn(); openAdd(addKind); };
 $("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
 $("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
@@ -508,12 +508,13 @@ function dayList(day, today) {
   return ul;
 }
 
-// ---------- 1日の画面（時間の目盛りに予定を並べる） ----------
-const HOUR_PX = 48;            // 1時間の高さ
-let scrolledDay = null;        // 開いたときに1回だけ見やすい位置へ動かす
-let schedDay = ymd(new Date()); // スケジュールで表示している日
+// ---------- スケジュール（時間の目盛りに予定を並べる。1日／7日） ----------
+// 0〜24時を画面の高さにぴったり収めるので、スクロールしなくても1日が全部見える
+let schedDay = ymd(new Date()); // スケジュールで表示している日（7日表示では最初の日）
+let schedRange = store.get("planner.schedRange") === "week" ? "week" : "day";
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
 const pad2 = (n) => String(n).padStart(2, "0");
+const pct = (min) => `${(min / 1440) * 100}%`;
 
 // カレンダーで日付を押したら、スケジュールのその日を開く
 function openDay(key) {
@@ -521,66 +522,25 @@ function openDay(key) {
   schedDay = key;
   showView("sched");
   syncWeekFromBtn();
-  scrolledDay = null;
   renderSchedule();
 }
 
-function renderSchedule() {
-  const grid = $("#schedGrid");
-  grid.textContent = "";
-  renderDay(grid, ymd(new Date()), schedDay);
-}
 function moveSched(dir) {
-  schedDay = ymd(addDays(parseYmd(schedDay), dir));
-  scrolledDay = null;
+  schedDay = ymd(addDays(parseYmd(schedDay), dir * (schedRange === "week" ? 7 : 1)));
   renderSchedule();
 }
 $("#schedPrev").onclick = () => moveSched(-1);
 $("#schedNext").onclick = () => moveSched(1);
-$("#schedToday").onclick = () => { schedDay = ymd(new Date()); scrolledDay = null; renderSchedule(); };
+$("#schedToday").onclick = () => { schedDay = ymd(new Date()); renderSchedule(); };
+$("#schedWeek").onclick = () => {
+  schedRange = schedRange === "week" ? "day" : "week";
+  store.set("planner.schedRange", schedRange);
+  renderSchedule();
+};
 
-function renderDay(grid, today, key) {
-  const d = parseYmd(key);
-  $("#schedLabel").textContent = `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
-  grid.className = "day";
+// ある日の、時刻のある予定・タスクを、重なりを考えて横に並べる
+function timedItems(key) {
   const { evs, tks } = itemsOn(key);
-
-  const head = el("div", "dhead");
-  head.append(el("h2", null, key === today ? "今日の予定" : `${d.getMonth() + 1}月${d.getDate()}日の予定`));
-
-  // 終日の予定と、時刻のないタスク
-  const allDay = el("div", "allday");
-  allDay.append(el("span", "alllabel", "終日"));
-  const allList = el("div", "alllist");
-  for (const [id, e] of evs.filter(([, e]) => !e.start)) {
-    const b = el("button", "achip ev", e.title || "");
-    b.type = "button";
-    b.setAttribute("aria-label", `終日の予定「${e.title}」（長押しで編集・削除）`);
-    longPress(b, () => itemMenu("event", id));
-    allList.append(b);
-  }
-  for (const [id, t] of tks.filter(([, t]) => !t.dueTime)) {
-    const b = el("button", "achip tk" + (t.done ? " done" : ""), t.title || "");
-    b.type = "button";
-    b.setAttribute("aria-label", `タスク「${t.title}」（長押しで編集・削除）`);
-    longPress(b, () => itemMenu("task", id));
-    allList.append(b);
-  }
-  if (!allList.children.length) allList.append(el("span", "anone", "なし"));
-  allDay.append(allList);
-
-  // 時間の目盛り
-  const tl = el("div", "tl");
-  tl.style.height = `${24 * HOUR_PX}px`;
-  for (let h = 0; h < 24; h++) {
-    const slot = el("div", "slot");
-    slot.style.top = `${h * HOUR_PX}px`;
-    slot.style.height = `${HOUR_PX}px`;
-    slot.append(el("span", "hlabel", `${h}:00`));
-    tl.append(slot);
-  }
-
-  // 時刻のある予定とタスクを、重なりを考えて横に並べる
   const items = [];
   for (const [id, e] of evs) {
     if (!e.start) continue;
@@ -591,7 +551,7 @@ function renderDay(grid, today, key) {
   for (const [id, t] of tks) {
     if (!t.dueTime) continue;
     const s = toMin(t.dueTime);
-    items.push({ kind: "task", id, it: t, s, e: s + 25 });
+    items.push({ kind: "task", id, it: t, s, e: Math.min(s + 25, 1440) });
   }
   items.sort((a, b) => a.s - b.s || b.e - a.e);
   let group = [], cols = [], groupEnd = -1;
@@ -605,44 +565,147 @@ function renderDay(grid, today, key) {
     groupEnd = Math.max(groupEnd, x.e);
   }
   flush();
-  for (const x of items) {
-    const isEv = x.kind === "event";
-    const b = el("button", "blk " + (isEv ? "ev" : "tk" + (x.it.done ? " done" : "")));
+  return items;
+}
+
+// 終日の予定と、時刻のないタスク
+function allDayChips(key, max) {
+  const { evs, tks } = itemsOn(key);
+  const chips = [];
+  for (const [id, e] of evs.filter(([, e]) => !e.start)) {
+    const b = el("button", "achip ev", e.title || "");
     b.type = "button";
-    b.style.top = `${(x.s / 60) * HOUR_PX}px`;
-    b.style.height = `${Math.max(((x.e - x.s) / 60) * HOUR_PX - 2, 18)}px`;
-    b.style.left = `calc(var(--gut) + (100% - var(--gut)) * ${x.col} / ${x.n})`;
-    b.style.width = `calc((100% - var(--gut)) / ${x.n} - 3px)`;
-    const when = isEv ? timeLabel(x.it) : `${x.it.dueTime} 締切`;
-    b.setAttribute("aria-label", `${when} ${x.it.title || ""}（長押しで編集・削除）`);
-    b.append(el("span", "btime", when), el("span", "btitle", x.it.title || ""));
-    if (x.e - x.s < 45) b.classList.add("short"); // 短い予定は1行で表示
-    longPress(b, () => itemMenu(isEv ? "event" : "task", x.id));
-    tl.append(b);
+    b.title = e.title || "";
+    b.setAttribute("aria-label", `終日の予定「${e.title}」（長押しで編集・削除）`);
+    longPress(b, () => itemMenu("event", id));
+    chips.push(b);
+  }
+  for (const [id, t] of tks.filter(([, t]) => !t.dueTime)) {
+    const b = el("button", "achip tk" + (t.done ? " done" : ""), t.title || "");
+    b.type = "button";
+    b.title = t.title || "";
+    b.setAttribute("aria-label", `タスク「${t.title}」（長押しで編集・削除）`);
+    longPress(b, () => itemMenu("task", id));
+    chips.push(b);
+  }
+  if (max && chips.length > max) {
+    const rest = chips.length - (max - 1);
+    return [...chips.slice(0, max - 1), el("span", "amore", `+${rest}`)];
+  }
+  return chips;
+}
+
+function renderSchedule() {
+  const grid = $("#schedGrid");
+  grid.textContent = "";
+  const today = ymd(new Date());
+  const week = schedRange === "week";
+  const d0 = parseYmd(schedDay);
+  const days = week ? [...Array(7)].map((_, i) => ymd(addDays(d0, i))) : [schedDay];
+  const dl = (d) => `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
+  const dEnd = parseYmd(days[days.length - 1]);
+  $("#schedLabel").textContent = week ? `${d0.getMonth() + 1}/${d0.getDate()}〜${dEnd.getMonth() + 1}/${dEnd.getDate()}` : dl(d0);
+  $("#schedWeek").setAttribute("aria-pressed", String(week));
+  $("#schedPrev").setAttribute("aria-label", week ? "前の7日" : "前の日");
+  $("#schedNext").setAttribute("aria-label", week ? "次の7日" : "次の日");
+  grid.className = "day" + (week ? " wk" : "");
+  grid.style.setProperty("--n", days.length);
+
+  if (week) {
+    // 上の日付（押すとその日の1日表示）
+    const head = el("div", "wkhead");
+    head.append(el("span", "gutsp"));
+    for (const key of days) {
+      const d = parseYmd(key);
+      const b = el("button", "wkday" + (key === today ? " today" : "") + (d.getDay() === 0 ? " sun" : d.getDay() === 6 ? " sat" : ""));
+      b.type = "button";
+      b.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日の1日表示`);
+      b.append(el("span", "wkd", String(d.getDate())), el("span", "wkw", WEEK[d.getDay()]));
+      b.onclick = () => { schedDay = key; schedRange = "day"; store.set("planner.schedRange", "day"); renderSchedule(); };
+      head.append(b);
+    }
+    grid.append(head);
+    const all = el("div", "wkall");
+    all.append(el("span", "alllabel", "終日"));
+    for (const key of days) {
+      const c = el("div", "wkallc");
+      c.append(...allDayChips(key, 2));
+      all.append(c);
+    }
+    grid.append(all);
+  } else {
+    const head = el("div", "dhead");
+    head.append(el("h2", null, schedDay === today ? "今日の予定" : `${d0.getMonth() + 1}月${d0.getDate()}日の予定`));
+    grid.append(head);
+    const allDay = el("div", "allday");
+    allDay.append(el("span", "alllabel", "終日"));
+    const allList = el("div", "alllist");
+    const chips = allDayChips(schedDay, 0);
+    if (chips.length) allList.append(...chips);
+    else allList.append(el("span", "anone", "なし"));
+    allDay.append(allList);
+    grid.append(allDay);
   }
 
-  // 今の時刻の線
-  let nowMin = null;
-  if (key === today) {
-    const n = new Date();
-    nowMin = n.getHours() * 60 + n.getMinutes();
-    const line = el("div", "nowline");
-    line.style.top = `${(nowMin / 60) * HOUR_PX}px`;
+  // 時間の目盛り
+  const tl = el("div", "tl");
+  for (let h = 0; h < 24; h++) {
+    const line = el("div", "hline" + (h % 3 ? " minor" : ""));
+    line.style.top = pct(h * 60);
+    line.append(el("span", "hlabel", `${h}:00`));
     tl.append(line);
   }
-
-  grid.append(head, allDay, tl);
-
-  // 開いたときは、今の時刻（今日）か最初の予定（なければ8時）が見える位置へ
-  if (view === "sched" && scrolledDay !== key) {
-    scrolledDay = key;
-    const target = nowMin != null ? nowMin - 60 : items.length ? items[0].s - 30 : 8 * 60;
-    requestAnimationFrame(() => {
-      const y = tl.getBoundingClientRect().top + window.scrollY + (Math.max(0, target) / 60) * HOUR_PX - 140;
-      window.scrollTo(0, Math.max(0, y));
-    });
+  const colsEl = el("div", "cols");
+  const now = new Date();
+  for (const key of days) {
+    const col = el("div", "col" + (key === today ? " today" : ""));
+    for (const x of timedItems(key)) {
+      const isEv = x.kind === "event";
+      const b = el("button", "blk " + (isEv ? "ev" : "tk" + (x.it.done ? " done" : "")));
+      b.type = "button";
+      b.style.top = pct(x.s);
+      b.style.height = `calc(${pct(x.e - x.s)} - 1px)`;
+      b.style.left = `calc(100% * ${x.col} / ${x.n} + 1px)`;
+      b.style.width = `calc(100% / ${x.n} - 2px)`;
+      const when = isEv ? timeLabel(x.it) : `${x.it.dueTime} 締切`;
+      b.title = `${when} ${x.it.title || ""}`;
+      b.setAttribute("aria-label", `${when} ${x.it.title || ""}（長押しで編集・削除）`);
+      if (week) b.append(el("span", "btitle", x.it.title || ""));
+      else b.append(el("span", "btime", when), el("span", "btitle", x.it.title || ""));
+      longPress(b, () => itemMenu(isEv ? "event" : "task", x.id));
+      col.append(b);
+    }
+    if (key === today) {
+      const line = el("div", "nowline");
+      line.style.top = pct(now.getHours() * 60 + now.getMinutes());
+      col.append(line);
+    }
+    colsEl.append(col);
   }
+  tl.append(colsEl);
+  grid.append(tl);
+  fitSchedule();
 }
+
+// 目盛りの高さを、画面の残りの高さにぴったり合わせる
+function fitSchedule() {
+  const tl = $("#schedGrid .tl");
+  if (!tl || view !== "sched") return;
+  const top = tl.getBoundingClientRect().top + window.scrollY;
+  const tab = $(".tabbar").getBoundingClientRect().height;
+  let h = Math.max(24 * 10, Math.floor(window.innerHeight - top - tab - 12));
+  tl.style.height = `${h}px`;
+  // 下の余白のぶん、まだスクロールできてしまうなら、その分だけ縮める
+  const over = document.documentElement.scrollHeight - window.innerHeight;
+  if (over > 0) {
+    h = Math.max(24 * 10, h - over);
+    tl.style.height = `${h}px`;
+  }
+  tl.classList.toggle("tight", h / 24 < 22);         // 狭いときは時刻を3時間ごとに
+  tl.classList.toggle("tiny", h / 24 < 15);
+  for (const b of tl.querySelectorAll(".blk")) b.classList.toggle("short", b.getBoundingClientRect().height < 30);
+}
+window.addEventListener("resize", () => fitSchedule());
 
 function move(dir) {
   if (calMode === "month") {
