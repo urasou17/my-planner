@@ -25,7 +25,7 @@ const firebaseConfig = {
 
 // 通知用の公開鍵（Firebase コンソール →「Cloud Messaging」→「ウェブプッシュ証明書」。公開して問題ない値）
 // Discord のアプリの Application ID（公開して問題ない値）。入れると、メンバー画面に「Discordのサーバーに追加」が出る
-const DISCORD_APP_ID = "";
+const DISCORD_APP_ID = "1581359735347740714";
 const VAPID_KEY = "BB6TDOwBOx63eo8Y8meTG0rmc805lNsCJ5wz61mSWp4e5qGtkEMCWOU10gQAPf3oZlCwifrC5x0PzCIRzBCCxUk";
 
 const app = initializeApp(firebaseConfig);
