@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>my-planner</title>
-<meta name="theme-color" content="#16181d">
+<meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -62,10 +62,10 @@
       <div class="seg" role="group" aria-label="表示の切り替え">
         <button id="modeMonth" type="button" aria-pressed="true">月</button>
         <button id="modeWeek" type="button" aria-pressed="false">週</button>
+        <button id="modeDay" type="button" aria-pressed="false">日</button>
       </div>
     </div>
     <div id="calGrid"></div>
-    <section id="dayPanel" class="daypanel"></section>
   </main>
 
   <!-- 下のタブ -->
@@ -96,6 +96,14 @@
     <div id="dueTimeBox">
       <label for="itemDueTime">締め切り時刻（空欄なら時刻なし）</label>
       <input id="itemDueTime" type="time">
+      <label for="itemRepeat">繰り返し</label>
+      <select id="itemRepeat">
+        <option value="">なし</option>
+        <option value="daily">毎日</option>
+        <option value="weekdays">平日（月〜金）</option>
+        <option value="weekly">毎週</option>
+        <option value="monthly">毎月</option>
+      </select>
     </div>
     <div id="timeBox">
       <label class="check"><input id="itemAllDay" type="checkbox"> 終日</label>

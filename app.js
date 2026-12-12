@@ -78,6 +78,32 @@ function atOf(day, time) {
   d.setHours(h, m, 0, 0);
   return Timestamp.fromDate(d);
 }
+// 繰り返し
+const REPEAT = { daily: "毎日", weekdays: "平日", weekly: "毎週", monthly: "毎月" };
+function repeatLabel(t) {
+  if (!t.repeat || !REPEAT[t.repeat]) return "";
+  if (t.repeat === "weekly" && t.due) return `毎週${WEEK[parseYmd(t.due).getDay()]}曜`;
+  if (t.repeat === "monthly" && t.due) return `毎月${t.repeatDom || parseYmd(t.due).getDate()}日`;
+  return REPEAT[t.repeat];
+}
+// 次の回の期限（もう過ぎた日は飛ばして、今日以降にする）
+function nextDue(due, repeat, dom) {
+  const today = ymd(new Date());
+  let d = parseYmd(due);
+  const step = () => {
+    if (repeat === "daily") d = addDays(d, 1);
+    else if (repeat === "weekdays") { do d = addDays(d, 1); while (d.getDay() === 0 || d.getDay() === 6); }
+    else if (repeat === "weekly") d = addDays(d, 7);
+    else {
+      // 毎月：同じ日。その月にない日（31日など）は月末
+      const y = d.getFullYear(), m = d.getMonth() + 1;
+      d = new Date(y, m, Math.min(dom || d.getDate(), new Date(y, m + 1, 0).getDate()));
+    }
+  };
+  step();
+  for (let i = 0; i < 2000 && ymd(d) < today; i++) step();
+  return ymd(d);
+}
 function timeLabel(ev) {
   if (!ev.start) return "終日";
   return ev.end ? `${ev.start}〜${ev.end}` : ev.start;
@@ -221,7 +247,7 @@ function setPaused(st) {
   const until = st && st.paused && st.until && st.until.toDate ? st.until.toDate() : null;
   const on = !!(st && st.paused && (!until || until > new Date()));
   document.documentElement.classList.toggle("paused", on);
-  document.querySelector('meta[name="theme-color"]').content = on ? "#3b1e24" : "#16181d";
+  document.querySelector('meta[name="theme-color"]').content = on ? "#fdecec" : "#ffffff";
   const msg = $("#pausedMsg");
   msg.hidden = !on;
   msg.textContent = on
@@ -270,7 +296,29 @@ $("#addForm").addEventListener("submit", (e) => {
 function toggleDone(id) {
   const t = tasks.get(id);
   if (!t) return;
-  updateDoc(doc(tasksCol, id), { done: !t.done, doneAt: t.done ? null : serverTimestamp() }).catch(saveError);
+  if (!t.done) {
+    const upd = { done: true, doneAt: serverTimestamp() };
+    // 繰り返しタスクは、完了したら次の回を作る
+    if (t.repeat && REPEAT[t.repeat] && t.due && !t.nextId) {
+      const due = nextDue(t.due, t.repeat, t.repeatDom);
+      const next = doc(tasksCol);
+      upd.nextId = next.id;
+      setDoc(next, {
+        title: t.title, due, dueTime: t.dueTime || null, notify: t.notify !== false,
+        at: atOf(due, t.dueTime), repeat: t.repeat, repeatDom: t.repeatDom || null,
+        done: false, createdAt: serverTimestamp()
+      }).catch(saveError);
+      toast(`次の回（${dueLabel(due)}）を追加しました`);
+    }
+    updateDoc(doc(tasksCol, id), upd).catch(saveError);
+  } else {
+    // 完了を取り消したら、自動で作った次の回（まだ未完了なら）を消す
+    if (t.nextId) {
+      const n = tasks.get(t.nextId);
+      if (n && !n.done) deleteDoc(doc(tasksCol, t.nextId)).catch(saveError);
+    }
+    updateDoc(doc(tasksCol, id), { done: false, doneAt: null, nextId: null }).catch(saveError);
+  }
 }
 
 function taskRow(id, t, today) {
@@ -289,6 +337,7 @@ function taskRow(id, t, today) {
     body.append(el("span", cls, dueLabel(t.due) + (t.dueTime ? ` ${t.dueTime}` : "")));
   }
   if (t.dueTime) body.append(el("span", "dtime", `${t.dueTime}まで`)); // カレンダーの一覧用
+  if (repeatLabel(t)) body.append(el("span", "rep", `↻ ${repeatLabel(t)}`));
   body.onclick = () => openDialog("task", id);
   li.append(check, body);
   return li;
@@ -342,7 +391,7 @@ function renderTasks() {
 }
 
 // ---------- カレンダー ----------
-let calMode = store.get("planner.calMode") === "week" ? "week" : "month";
+let calMode = ["week", "day"].includes(store.get("planner.calMode")) ? store.get("planner.calMode") : "month";
 // 週表示の始まり方：today＝今日から7日間（初期状態）、sun＝日曜〜土曜
 let weekFrom = store.get("planner.weekFrom") === "sun" ? "sun" : "today";
 let selected = ymd(new Date()); // 選んでいる日
@@ -364,7 +413,9 @@ function renderCalendar() {
   const today = ymd(new Date());
   $("#modeMonth").setAttribute("aria-pressed", String(calMode === "month"));
   $("#modeWeek").setAttribute("aria-pressed", String(calMode === "week"));
+  $("#modeDay").setAttribute("aria-pressed", String(calMode === "day"));
   syncWeekFromBtn();
+  if (calMode !== "day") scrolledDay = null;
   const grid = $("#calGrid");
   grid.textContent = "";
 
@@ -395,12 +446,13 @@ function renderCalendar() {
       ];
       chips.slice(0, 2).forEach((c) => cell.append(c));
       if (chips.length > 2) cell.append(el("span", "more", `+${chips.length - 2}`));
-      cell.onclick = () => { selected = key; renderCalendar(); };
+      cell.onclick = () => openDay(key);
       grid.append(cell);
     }
-    renderDayPanel();
-    $("#dayPanel").hidden = false;
+  } else if (calMode === "day") {
+    renderDay(grid, today);
   } else {
+    weekCursor = new Date(cursor);
     const start = weekFrom === "today" ? new Date(cursor) : addDays(cursor, -cursor.getDay());
     const end = addDays(start, 6);
     $("#calLabel").textContent = `${start.getMonth() + 1}/${start.getDate()}〜${end.getMonth() + 1}/${end.getDate()}`;
@@ -411,7 +463,10 @@ function renderCalendar() {
       const row = el("section", "wrow" + (key === today ? " today" : ""));
       const head = el("div", "whead");
       const wd = d.getDay();
-      const lab = el("span", "wdate" + (wd === 0 ? " sun" : wd === 6 ? " sat" : ""), `${d.getMonth() + 1}/${d.getDate()}(${WEEK[wd]})`);
+      const lab = el("button", "wdate" + (wd === 0 ? " sun" : wd === 6 ? " sat" : ""), `${d.getMonth() + 1}/${d.getDate()}(${WEEK[wd]})`);
+      lab.type = "button";
+      lab.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日の1日の予定を見る`);
+      lab.onclick = () => openDay(key);
       const add = el("button", "small", "＋");
       add.type = "button";
       add.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日に追加`);
@@ -420,7 +475,6 @@ function renderCalendar() {
       row.append(head, dayList(key, today));
       grid.append(row);
     }
-    $("#dayPanel").hidden = true;
   }
 }
 
@@ -443,20 +497,135 @@ function dayList(day, today) {
   return ul;
 }
 
-function renderDayPanel() {
-  const p = $("#dayPanel");
-  p.textContent = "";
-  const d = parseYmd(selected);
+// ---------- 1日の画面（時間の目盛りに予定を並べる） ----------
+const HOUR_PX = 48;            // 1時間の高さ
+let scrolledDay = null;        // 開いたときに1回だけ見やすい位置へ動かす
+let weekCursor = null;         // 週表示に戻ったとき、元の週を出すため
+const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
+const pad2 = (n) => String(n).padStart(2, "0");
+
+function openDay(key) {
+  selected = key;
+  cursor = parseYmd(key);
+  calMode = "day";
+  store.set("planner.calMode", "day");
+  renderCalendar();
+}
+
+function renderDay(grid, today) {
+  const key = selected;
+  const d = parseYmd(key);
+  $("#calLabel").textContent = `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
+  grid.className = "day";
+  const { evs, tks } = itemsOn(key);
+
   const head = el("div", "dhead");
-  head.append(el("h2", null, `${d.getMonth() + 1}月${d.getDate()}日(${WEEK[d.getDay()]})`));
+  head.append(el("h2", null, key === today ? "今日の予定" : `${d.getMonth() + 1}月${d.getDate()}日の予定`));
   const addEv = el("button", "primary small", "＋ 予定");
   addEv.type = "button";
-  addEv.onclick = () => openDialog("event", null, selected);
+  addEv.onclick = () => openDialog("event", null, key);
   const addTk = el("button", "small", "＋ タスク");
   addTk.type = "button";
-  addTk.onclick = () => openDialog("task", null, selected);
+  addTk.onclick = () => openDialog("task", null, key);
   head.append(addEv, addTk);
-  p.append(head, dayList(selected, ymd(new Date())));
+
+  // 終日の予定と、時刻のないタスク
+  const allDay = el("div", "allday");
+  allDay.append(el("span", "alllabel", "終日"));
+  const allList = el("div", "alllist");
+  for (const [id, e] of evs.filter(([, e]) => !e.start)) {
+    const b = el("button", "achip ev", e.title || "");
+    b.type = "button";
+    b.setAttribute("aria-label", `終日の予定「${e.title}」を編集`);
+    b.onclick = () => openDialog("event", id);
+    allList.append(b);
+  }
+  for (const [id, t] of tks.filter(([, t]) => !t.dueTime)) {
+    const b = el("button", "achip tk" + (t.done ? " done" : ""), t.title || "");
+    b.type = "button";
+    b.setAttribute("aria-label", `タスク「${t.title}」を編集`);
+    b.onclick = () => openDialog("task", id);
+    allList.append(b);
+  }
+  if (!allList.children.length) allList.append(el("span", "anone", "なし"));
+  allDay.append(allList);
+
+  // 時間の目盛り
+  const tl = el("div", "tl");
+  tl.style.height = `${24 * HOUR_PX}px`;
+  for (let h = 0; h < 24; h++) {
+    const slot = el("button", "slot");
+    slot.type = "button";
+    slot.style.top = `${h * HOUR_PX}px`;
+    slot.style.height = `${HOUR_PX}px`;
+    slot.setAttribute("aria-label", `${h}時に予定を追加`);
+    slot.onclick = () => openDialog("event", null, key, `${pad2(h)}:00`);
+    slot.append(el("span", "hlabel", `${h}:00`));
+    tl.append(slot);
+  }
+
+  // 時刻のある予定とタスクを、重なりを考えて横に並べる
+  const items = [];
+  for (const [id, e] of evs) {
+    if (!e.start) continue;
+    const s = toMin(e.start);
+    const end = e.end ? toMin(e.end) : s + 60;
+    items.push({ kind: "event", id, it: e, s, e: Math.max(end, s + 20) });
+  }
+  for (const [id, t] of tks) {
+    if (!t.dueTime) continue;
+    const s = toMin(t.dueTime);
+    items.push({ kind: "task", id, it: t, s, e: s + 25 });
+  }
+  items.sort((a, b) => a.s - b.s || b.e - a.e);
+  let group = [], cols = [], groupEnd = -1;
+  const flush = () => { group.forEach((x) => { x.n = cols.length; }); group = []; cols = []; };
+  for (const x of items) {
+    if (x.s >= groupEnd) { flush(); groupEnd = -1; }
+    let c = cols.findIndex((end) => end <= x.s);
+    if (c === -1) { c = cols.length; cols.push(x.e); } else cols[c] = x.e;
+    x.col = c;
+    group.push(x);
+    groupEnd = Math.max(groupEnd, x.e);
+  }
+  flush();
+  for (const x of items) {
+    const isEv = x.kind === "event";
+    const b = el("button", "blk " + (isEv ? "ev" : "tk" + (x.it.done ? " done" : "")));
+    b.type = "button";
+    b.style.top = `${(x.s / 60) * HOUR_PX}px`;
+    b.style.height = `${Math.max(((x.e - x.s) / 60) * HOUR_PX - 2, 18)}px`;
+    b.style.left = `calc(var(--gut) + (100% - var(--gut)) * ${x.col} / ${x.n})`;
+    b.style.width = `calc((100% - var(--gut)) / ${x.n} - 3px)`;
+    const when = isEv ? timeLabel(x.it) : `${x.it.dueTime} 締切`;
+    b.setAttribute("aria-label", `${when} ${x.it.title || ""}を編集`);
+    b.append(el("span", "btime", when), el("span", "btitle", x.it.title || ""));
+    if (x.e - x.s < 45) b.classList.add("short"); // 短い予定は1行で表示
+    b.onclick = () => openDialog(isEv ? "event" : "task", x.id);
+    tl.append(b);
+  }
+
+  // 今の時刻の線
+  let nowMin = null;
+  if (key === today) {
+    const n = new Date();
+    nowMin = n.getHours() * 60 + n.getMinutes();
+    const line = el("div", "nowline");
+    line.style.top = `${(nowMin / 60) * HOUR_PX}px`;
+    tl.append(line);
+  }
+
+  grid.append(head, allDay, tl);
+
+  // 開いたときは、今の時刻（今日）か最初の予定（なければ8時）が見える位置へ
+  if (scrolledDay !== key) {
+    scrolledDay = key;
+    const target = nowMin != null ? nowMin - 60 : items.length ? items[0].s - 30 : 8 * 60;
+    requestAnimationFrame(() => {
+      const y = tl.getBoundingClientRect().top + window.scrollY + (Math.max(0, target) / 60) * HOUR_PX - 140;
+      window.scrollTo(0, Math.max(0, y));
+    });
+  }
 }
 
 function move(dir) {
@@ -466,6 +635,9 @@ function move(dir) {
     const s = parseYmd(selected);
     const lastDay = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate();
     selected = ymd(new Date(cursor.getFullYear(), cursor.getMonth(), Math.min(s.getDate(), lastDay)));
+  } else if (calMode === "day") {
+    cursor = addDays(cursor, dir);
+    selected = ymd(cursor);
   } else {
     cursor = addDays(cursor, dir * 7);
     selected = ymd(cursor);
@@ -484,10 +656,17 @@ function setMode(m) {
   calMode = m;
   store.set("planner.calMode", m);
   cursor = parseYmd(selected);
+  // 1日の画面から週に戻るときは、元の週をそのまま出す
+  if (m === "week" && weekCursor) {
+    const start = weekFrom === "today" ? weekCursor : addDays(weekCursor, -weekCursor.getDay());
+    const diff = Math.round((parseYmd(selected) - start) / 86400000);
+    if (diff >= 0 && diff < 7) cursor = new Date(weekCursor);
+  }
   renderCalendar();
 }
 $("#modeMonth").onclick = () => setMode("month");
 $("#modeWeek").onclick = () => setMode("week");
+$("#modeDay").onclick = () => setMode("day");
 
 // 「今日から」ボタン（カレンダー画面の週表示のときだけ見出しの右に出す）
 function syncWeekFromBtn() {
@@ -521,7 +700,7 @@ function setKind(kind) {
   $("#itemDateLabel").textContent = isEv ? "日付" : "期限（空欄なら期限なし）";
   $("#itemDate").required = isEv;
   $("#timeBox").hidden = !isEv;
-  $("#dueTimeBox").hidden = isEv;
+  $("#dueTimeBox").hidden = isEv; // 締め切り時刻と繰り返しはタスクだけ
   syncNotifyHint();
 }
 function syncAllDay() { $("#timeRow").hidden = $("#itemAllDay").checked; syncNotifyHint(); }
@@ -539,7 +718,7 @@ for (const id of ["#itemDate", "#itemDueTime", "#itemStart"]) $(id).addEventList
 $("#kindEvent").onclick = () => setKind("event");
 $("#kindTask").onclick = () => setKind("task");
 
-function openDialog(kind, id, presetDate) {
+function openDialog(kind, id, presetDate, presetStart) {
   dlg = { kind, id };
   setKind(kind);
   $("#kindSeg").hidden = !!id; // 編集のときは種類を変えられない
@@ -553,6 +732,13 @@ function openDialog(kind, id, presetDate) {
   $("#itemStart").value = data && isEv ? data.start || "" : "";
   $("#itemEnd").value = data && isEv ? data.end || "" : "";
   $("#itemDueTime").value = data && !isEv ? data.dueTime || "" : "";
+  $("#itemRepeat").value = data && !isEv && REPEAT[data.repeat] ? data.repeat : "";
+  if (!data && presetStart) {
+    // 1日の画面で時間の目盛りを押したときは、その時刻から1時間の予定にする
+    $("#itemStart").value = presetStart;
+    const h = toMin(presetStart) / 60;
+    $("#itemEnd").value = h >= 23 ? "23:59" : `${pad2(h + 1)}:00`;
+  }
   $("#itemNotify").checked = data ? data.notify !== false : true;
   syncAllDay();
   $("#itemDialog").showModal();
@@ -577,7 +763,13 @@ $("#itemForm").addEventListener("submit", (e) => {
     else addDoc(eventsCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
   } else {
     const dueTime = date ? $("#itemDueTime").value || null : null;
-    const data = { title, due: date, dueTime, notify: $("#itemNotify").checked, at: atOf(date, dueTime) };
+    const repeat = $("#itemRepeat").value || null;
+    if (repeat && !date) { toast("繰り返すときは、期限の日付を入れてください"); return; }
+    const old = dlg.id ? tasks.get(dlg.id) : null;
+    const repeatDom = repeat === "monthly"
+      ? (old && old.repeatDom && old.due === date ? old.repeatDom : parseYmd(date).getDate())
+      : null;
+    const data = { title, due: date, dueTime, notify: $("#itemNotify").checked, at: atOf(date, dueTime), repeat, repeatDom };
     if (dlg.id) updateDoc(doc(tasksCol, dlg.id), data).catch(saveError);
     else addDoc(tasksCol, { ...data, done: false, createdAt: serverTimestamp() }).catch(saveError);
   }
