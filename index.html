@@ -52,6 +52,17 @@
     <div id="lists"></div>
   </main>
 
+  <!-- スケジュール画面（1日の予定を時間の目盛りに並べる） -->
+  <main id="schedView" class="wrap view" hidden>
+    <div class="calbar">
+      <button id="schedPrev" type="button" aria-label="前の日">‹</button>
+      <h2 id="schedLabel"></h2>
+      <button id="schedNext" type="button" aria-label="次の日">›</button>
+      <button id="schedToday" type="button" class="small">今日</button>
+    </div>
+    <div id="schedGrid"></div>
+  </main>
+
   <!-- カレンダー画面 -->
   <main id="calView" class="wrap view" hidden>
     <div class="calbar">
@@ -62,10 +73,18 @@
       <div class="seg" role="group" aria-label="表示の切り替え">
         <button id="modeMonth" type="button" aria-pressed="true">月</button>
         <button id="modeWeek" type="button" aria-pressed="false">週</button>
-        <button id="modeDay" type="button" aria-pressed="false">日</button>
       </div>
     </div>
     <div id="calGrid"></div>
+  </main>
+
+  <!-- メモ画面（自由なメモと、サブスクの記録） -->
+  <main id="memoView" class="wrap view" hidden>
+    <div class="memobar">
+      <button id="addNote" type="button" class="small">＋ メモ</button>
+      <button id="addSub" type="button" class="small primary">＋ サブスク</button>
+    </div>
+    <div id="memoList"></div>
   </main>
 
   <!-- 下のタブ -->
@@ -74,9 +93,17 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>
       <span>タスク</span>
     </button>
+    <button id="tabSched" type="button" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+      <span>スケジュール</span>
+    </button>
     <button id="tabCal" type="button" class="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
       <span>カレンダー</span>
+    </button>
+    <button id="tabMemo" type="button" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11h6M9 15h6M9 7.5h3"/></svg>
+      <span>メモ</span>
     </button>
   </nav>
 </div>
@@ -118,6 +145,59 @@
     <div class="acts">
       <button id="itemDelete" type="button" class="danger">削除</button>
       <button id="itemCancel" type="button">キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- メモ・サブスクの追加・編集ダイアログ -->
+<dialog id="memoDialog">
+  <form id="memoForm" method="dialog">
+    <h2 id="memoHead">追加</h2>
+    <div id="memoKindSeg" class="seg wide" role="group" aria-label="種類">
+      <button id="memoKindNote" type="button" aria-pressed="true">メモ</button>
+      <button id="memoKindSub" type="button" aria-pressed="false">サブスク</button>
+    </div>
+    <label for="memoTitle" id="memoTitleLabel">タイトル</label>
+    <input id="memoTitle" type="text" maxlength="100" required autocomplete="off">
+    <div id="subBox">
+      <div class="row2">
+        <div>
+          <label for="subAmount">金額（円）</label>
+          <input id="subAmount" type="number" inputmode="numeric" min="0" max="10000000" step="1" placeholder="例：1490">
+        </div>
+        <div>
+          <label for="subCycle">支払い</label>
+          <select id="subCycle">
+            <option value="monthly">毎月</option>
+            <option value="yearly">毎年</option>
+          </select>
+        </div>
+      </div>
+      <label for="subNext">次の支払日</label>
+      <input id="subNext" type="date">
+      <div class="row2">
+        <div>
+          <label for="subRemind">通知</label>
+          <select id="subRemind">
+            <option value="">通知しない</option>
+            <option value="0">当日</option>
+            <option value="1">1日前</option>
+            <option value="3">3日前</option>
+            <option value="7">1週間前</option>
+          </select>
+        </div>
+        <div>
+          <label for="subTime">通知の時刻</label>
+          <input id="subTime" type="time" value="09:00">
+        </div>
+      </div>
+    </div>
+    <label for="memoBody" id="memoBodyLabel">本文</label>
+    <textarea id="memoBody" maxlength="2000" rows="6"></textarea>
+    <div class="acts">
+      <button id="memoDelete" type="button" class="danger">削除</button>
+      <button id="memoCancel" type="button">キャンセル</button>
       <button type="submit" class="primary">保存</button>
     </div>
   </form>

@@ -53,7 +53,7 @@ exports.sendReminder = onTaskDispatched(
   async (req) => { logger.info(await getCore().handleSend(req.data)); }
 );
 
-// タスク・予定が追加/変更されたら、1時間以内に送る通知をすぐ予約する
+// タスク・予定・サブスクが追加/変更されたら、1時間以内に送る通知をすぐ予約する
 function onItemWritten(col) {
   return onDocumentWritten(`users/{uid}/${col}/{id}`, async (event) => {
     const before = event.data.before.exists ? event.data.before.data() : null;
@@ -64,3 +64,4 @@ function onItemWritten(col) {
 }
 exports.onTaskWritten = onItemWritten("tasks");
 exports.onEventWritten = onItemWritten("events");
+exports.onMemoWritten = onItemWritten("memos");

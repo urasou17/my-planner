@@ -139,6 +139,8 @@ let tasks = new Map();
 let events = new Map();
 let tasksCol = null;
 let eventsCol = null;
+let memos = new Map();
+let memosCol = null;
 let unsubs = [];
 let currentUser = null;
 
@@ -147,6 +149,7 @@ onAuthStateChanged(auth, (user) => {
   unsubs = [];
   tasks = new Map();
   events = new Map();
+  memos = new Map();
   currentUser = user;
   setPaused(null);
   if (!user) {
@@ -159,6 +162,7 @@ onAuthStateChanged(auth, (user) => {
   $("#who").textContent = user.displayName || user.email || "";
   tasksCol = collection(db, "users", user.uid, "tasks");
   eventsCol = collection(db, "users", user.uid, "events");
+  memosCol = collection(db, "users", user.uid, "memos");
   $("#syncMsg").textContent = "読み込み中…";
   renderAll();
   const onErr = (e) => {
@@ -177,6 +181,11 @@ onAuthStateChanged(auth, (user) => {
     events = new Map();
     snap.forEach((d) => events.set(d.id, d.data()));
     renderAll();
+  }, onErr));
+  unsubs.push(onSnapshot(memosCol, (snap) => {
+    memos = new Map();
+    snap.forEach((d) => memos.set(d.id, d.data()));
+    renderMemos();
   }, onErr));
   // 通知が止まっているか（無料の範囲の8割に近づくとサーバーが止める）
   unsubs.push(onSnapshot(doc(db, "status", "notify"), (snap) => setPaused(snap.exists() ? snap.data() : null), (e) => console.warn(e)));
@@ -257,24 +266,34 @@ function setPaused(st) {
 
 function renderAll() {
   renderTasks();
+  renderSchedule();
   renderCalendar();
+  renderMemos();
 }
 
 // ---------- 下のタブ ----------
-let view = store.get("planner.view") === "cal" ? "cal" : "tasks";
+const VIEWS = {
+  tasks: { main: "#tasksView", tab: "#tabTasks", title: "タスク" },
+  sched: { main: "#schedView", tab: "#tabSched", title: "スケジュール" },
+  cal: { main: "#calView", tab: "#tabCal", title: "カレンダー" },
+  memo: { main: "#memoView", tab: "#tabMemo", title: "メモ" }
+};
+let view = VIEWS[store.get("planner.view")] ? store.get("planner.view") : "tasks";
 function showView(v) {
   view = v;
   store.set("planner.view", v);
-  $("#tasksView").hidden = v !== "tasks";
-  $("#calView").hidden = v !== "cal";
-  $("#viewTitle").textContent = v === "tasks" ? "タスク" : "カレンダー";  for (const [id, key] of [["#tabTasks", "tasks"], ["#tabCal", "cal"]]) {
-    if (key === v) $(id).setAttribute("aria-current", "page");
-    else $(id).removeAttribute("aria-current");
+  for (const [key, x] of Object.entries(VIEWS)) {
+    $(x.main).hidden = key !== v;
+    if (key === v) $(x.tab).setAttribute("aria-current", "page");
+    else $(x.tab).removeAttribute("aria-current");
   }
+  $("#viewTitle").textContent = VIEWS[v].title;
   window.scrollTo(0, 0);
 }
 $("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
+$("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); scrolledDay = null; renderSchedule(); };
 $("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
+$("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
 showView(view);
 
 // ---------- タスク ----------
@@ -391,7 +410,7 @@ function renderTasks() {
 }
 
 // ---------- カレンダー ----------
-let calMode = ["week", "day"].includes(store.get("planner.calMode")) ? store.get("planner.calMode") : "month";
+let calMode = store.get("planner.calMode") === "week" ? "week" : "month";
 // 週表示の始まり方：today＝今日から7日間（初期状態）、sun＝日曜〜土曜
 let weekFrom = store.get("planner.weekFrom") === "sun" ? "sun" : "today";
 let selected = ymd(new Date()); // 選んでいる日
@@ -413,9 +432,7 @@ function renderCalendar() {
   const today = ymd(new Date());
   $("#modeMonth").setAttribute("aria-pressed", String(calMode === "month"));
   $("#modeWeek").setAttribute("aria-pressed", String(calMode === "week"));
-  $("#modeDay").setAttribute("aria-pressed", String(calMode === "day"));
   syncWeekFromBtn();
-  if (calMode !== "day") scrolledDay = null;
   const grid = $("#calGrid");
   grid.textContent = "";
 
@@ -449,10 +466,7 @@ function renderCalendar() {
       cell.onclick = () => openDay(key);
       grid.append(cell);
     }
-  } else if (calMode === "day") {
-    renderDay(grid, today);
   } else {
-    weekCursor = new Date(cursor);
     const start = weekFrom === "today" ? new Date(cursor) : addDays(cursor, -cursor.getDay());
     const end = addDays(start, 6);
     $("#calLabel").textContent = `${start.getMonth() + 1}/${start.getDate()}〜${end.getMonth() + 1}/${end.getDate()}`;
@@ -500,22 +514,37 @@ function dayList(day, today) {
 // ---------- 1日の画面（時間の目盛りに予定を並べる） ----------
 const HOUR_PX = 48;            // 1時間の高さ
 let scrolledDay = null;        // 開いたときに1回だけ見やすい位置へ動かす
-let weekCursor = null;         // 週表示に戻ったとき、元の週を出すため
+let schedDay = ymd(new Date()); // スケジュールで表示している日
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
 const pad2 = (n) => String(n).padStart(2, "0");
 
+// カレンダーで日付を押したら、スケジュールのその日を開く
 function openDay(key) {
   selected = key;
-  cursor = parseYmd(key);
-  calMode = "day";
-  store.set("planner.calMode", "day");
-  renderCalendar();
+  schedDay = key;
+  showView("sched");
+  syncWeekFromBtn();
+  scrolledDay = null;
+  renderSchedule();
 }
 
-function renderDay(grid, today) {
-  const key = selected;
+function renderSchedule() {
+  const grid = $("#schedGrid");
+  grid.textContent = "";
+  renderDay(grid, ymd(new Date()), schedDay);
+}
+function moveSched(dir) {
+  schedDay = ymd(addDays(parseYmd(schedDay), dir));
+  scrolledDay = null;
+  renderSchedule();
+}
+$("#schedPrev").onclick = () => moveSched(-1);
+$("#schedNext").onclick = () => moveSched(1);
+$("#schedToday").onclick = () => { schedDay = ymd(new Date()); scrolledDay = null; renderSchedule(); };
+
+function renderDay(grid, today, key) {
   const d = parseYmd(key);
-  $("#calLabel").textContent = `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
+  $("#schedLabel").textContent = `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
   grid.className = "day";
   const { evs, tks } = itemsOn(key);
 
@@ -618,7 +647,7 @@ function renderDay(grid, today) {
   grid.append(head, allDay, tl);
 
   // 開いたときは、今の時刻（今日）か最初の予定（なければ8時）が見える位置へ
-  if (scrolledDay !== key) {
+  if (view === "sched" && scrolledDay !== key) {
     scrolledDay = key;
     const target = nowMin != null ? nowMin - 60 : items.length ? items[0].s - 30 : 8 * 60;
     requestAnimationFrame(() => {
@@ -635,9 +664,6 @@ function move(dir) {
     const s = parseYmd(selected);
     const lastDay = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate();
     selected = ymd(new Date(cursor.getFullYear(), cursor.getMonth(), Math.min(s.getDate(), lastDay)));
-  } else if (calMode === "day") {
-    cursor = addDays(cursor, dir);
-    selected = ymd(cursor);
   } else {
     cursor = addDays(cursor, dir * 7);
     selected = ymd(cursor);
@@ -656,17 +682,10 @@ function setMode(m) {
   calMode = m;
   store.set("planner.calMode", m);
   cursor = parseYmd(selected);
-  // 1日の画面から週に戻るときは、元の週をそのまま出す
-  if (m === "week" && weekCursor) {
-    const start = weekFrom === "today" ? weekCursor : addDays(weekCursor, -weekCursor.getDay());
-    const diff = Math.round((parseYmd(selected) - start) / 86400000);
-    if (diff >= 0 && diff < 7) cursor = new Date(weekCursor);
-  }
   renderCalendar();
 }
 $("#modeMonth").onclick = () => setMode("month");
 $("#modeWeek").onclick = () => setMode("week");
-$("#modeDay").onclick = () => setMode("day");
 
 // 「今日から」ボタン（カレンダー画面の週表示のときだけ見出しの右に出す）
 function syncWeekFromBtn() {
@@ -782,6 +801,174 @@ $("#itemDelete").onclick = () => {
   if (!confirm(`この${what}を削除しますか？（元に戻せません）`)) return;
   deleteDoc(doc(dlg.kind === "event" ? eventsCol : tasksCol, dlg.id)).catch(saveError);
   $("#itemDialog").close();
+};
+
+// ---------- メモ・サブスク ----------
+const yen = (n) => `¥${Math.round(Number(n) || 0).toLocaleString("ja-JP")}`;
+const REMIND = { 0: "当日", 1: "1日前", 3: "3日前", 7: "1週間前" };
+// サブスクの次の支払日（毎月は同じ日、その月にない日は月末。毎年は同じ月日）
+function nextPayDate(day, cycle, dom) {
+  const d = parseYmd(day);
+  const months = cycle === "yearly" ? 12 : 1;
+  const y = d.getFullYear(), m = d.getMonth() + months;
+  return ymd(new Date(y, m, Math.min(dom || d.getDate(), new Date(y, m + 1, 0).getDate())));
+}
+const advancing = new Set(); // 支払日を進めている途中のもの（二重に書き込まない）
+
+function renderMemos() {
+  const list = $("#memoList");
+  list.textContent = "";
+  const today = ymd(new Date());
+  const subs = [], notes = [];
+  for (const [id, m] of memos) (m.kind === "sub" ? subs : notes).push([id, m]);
+
+  // 支払日が過ぎたサブスクは、次の支払日に進める（表示し終えてから保存する）
+  const toAdvance = [];
+  for (const [id, m] of subs) {
+    if (!m.nextDate || m.nextDate >= today || advancing.has(id)) continue;
+    let day = m.nextDate;
+    for (let i = 0; i < 1000 && day < today; i++) day = nextPayDate(day, m.cycle, m.dom);
+    advancing.add(id);
+    toAdvance.push([id, { nextDate: day, at: atOf(day, m.notifyTime || "09:00") }]);
+  }
+  if (toAdvance.length) {
+    setTimeout(() => {
+      for (const [id, upd] of toAdvance) {
+        updateDoc(doc(memosCol, id), upd).catch(saveError).finally(() => advancing.delete(id));
+      }
+    }, 0);
+  }
+
+  // サブスク
+  const sec = el("section", "group subs");
+  const monthly = subs.reduce((sum, [, m]) => sum + (Number(m.amount) || 0) / (m.cycle === "yearly" ? 12 : 1), 0);
+  sec.append(el("h2", null, `サブスク（${subs.length}）`));
+  if (subs.length) {
+    const sum = el("div", "subsum");
+    sum.append(el("span", "sumlabel", "1か月あたり"), el("span", "sumval", yen(monthly)), el("span", "sumyear", `年 ${yen(monthly * 12)}`));
+    sec.append(sum);
+  }
+  const ul = el("ul");
+  subs.sort((a, b) => (a[1].nextDate || "9").localeCompare(b[1].nextDate || "9"));
+  for (const [id, m] of subs) {
+    const li = el("li", "item memo sub");
+    const body = el("button", "body");
+    body.type = "button";
+    body.setAttribute("aria-label", `サブスク「${m.title}」を編集`);
+    const left = el("span", "mleft");
+    left.append(el("span", "title", m.title || ""));
+    const info = [m.nextDate ? `次回 ${dueLabel(m.nextDate)}` : "", m.notify && REMIND[m.remindDays] ? `🔔${REMIND[m.remindDays]} ${m.notifyTime || ""}` : ""].filter(Boolean).join("　");
+    if (info) left.append(el("span", "minfo", info));
+    body.append(left, el("span", "price", `${yen(m.amount)}/${m.cycle === "yearly" ? "年" : "月"}`));
+    body.onclick = () => openMemo("sub", id);
+    li.append(body);
+    ul.append(li);
+  }
+  if (!subs.length) ul.append(el("li", "none", "まだありません。「＋ サブスク」から追加できます。"));
+  sec.append(ul);
+  list.append(sec);
+
+  // メモ
+  const sec2 = el("section", "group notes");
+  sec2.append(el("h2", null, `メモ（${notes.length}）`));
+  const ul2 = el("ul");
+  const upd = (m) => (m.updatedAt && m.updatedAt.toMillis ? m.updatedAt.toMillis() : Number.MAX_SAFE_INTEGER);
+  notes.sort((a, b) => upd(b[1]) - upd(a[1]));
+  for (const [id, m] of notes) {
+    const li = el("li", "item memo note");
+    const body = el("button", "body");
+    body.type = "button";
+    body.setAttribute("aria-label", `メモ「${m.title}」を編集`);
+    const left = el("span", "mleft");
+    left.append(el("span", "title", m.title || ""));
+    const preview = (m.body || "").replace(/\s+/g, " ").trim();
+    if (preview) left.append(el("span", "minfo", preview.slice(0, 80)));
+    body.append(left);
+    body.onclick = () => openMemo("note", id);
+    li.append(body);
+    ul2.append(li);
+  }
+  if (!notes.length) ul2.append(el("li", "none", "まだありません。「＋ メモ」から追加できます。"));
+  sec2.append(ul2);
+  list.append(sec2);
+}
+
+let mdlg = { kind: "note", id: null };
+function setMemoKind(kind) {
+  mdlg.kind = kind;
+  const isSub = kind === "sub";
+  $("#memoKindNote").setAttribute("aria-pressed", String(!isSub));
+  $("#memoKindSub").setAttribute("aria-pressed", String(isSub));
+  $("#subBox").hidden = !isSub;
+  $("#memoTitleLabel").textContent = isSub ? "サービス名" : "タイトル";
+  $("#memoTitle").placeholder = isSub ? "例：Netflix" : "例：買い物リスト";
+  $("#memoBodyLabel").textContent = isSub ? "メモ（なくてもOK）" : "本文";
+  $("#memoBody").rows = isSub ? 2 : 6;
+  syncRemind();
+}
+function syncRemind() { $("#subTime").disabled = $("#subRemind").value === ""; }
+$("#subRemind").onchange = syncRemind;
+$("#memoKindNote").onclick = () => setMemoKind("note");
+$("#memoKindSub").onclick = () => setMemoKind("sub");
+$("#addNote").onclick = () => openMemo("note", null);
+$("#addSub").onclick = () => openMemo("sub", null);
+
+function openMemo(kind, id) {
+  const m = id ? memos.get(id) : null;
+  mdlg = { kind, id };
+  $("#memoHead").textContent = id ? (kind === "sub" ? "サブスクを編集" : "メモを編集") : "追加";
+  $("#memoKindSeg").hidden = !!id; // 編集のときは種類を変えられない
+  $("#memoDelete").hidden = !id;
+  $("#memoTitle").value = m ? m.title || "" : "";
+  $("#memoBody").value = m ? m.body || "" : "";
+  $("#subAmount").value = m && m.amount != null ? String(m.amount) : "";
+  $("#subCycle").value = m && m.cycle === "yearly" ? "yearly" : "monthly";
+  $("#subNext").value = m ? m.nextDate || "" : "";
+  $("#subRemind").value = m && m.notify && REMIND[m.remindDays] ? String(m.remindDays) : m ? "" : "1";
+  $("#subTime").value = m && m.notifyTime ? m.notifyTime : "09:00";
+  setMemoKind(kind);
+  $("#memoDialog").showModal();
+  if (!id) $("#memoTitle").focus();
+}
+
+$("#memoForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const title = $("#memoTitle").value.trim().slice(0, 100);
+  if (!title || !memosCol) return;
+  const body = $("#memoBody").value.slice(0, 2000);
+  const old = mdlg.id ? memos.get(mdlg.id) : null;
+  let data;
+  if (mdlg.kind === "sub") {
+    const amount = Math.round(Number($("#subAmount").value));
+    if (!Number.isFinite(amount) || amount < 0 || $("#subAmount").value === "") { toast("金額を入れてください"); return; }
+    const nextDate = $("#subNext").value;
+    if (!nextDate) { toast("次の支払日を入れてください"); return; }
+    const cycle = $("#subCycle").value === "yearly" ? "yearly" : "monthly";
+    const r = $("#subRemind").value;
+    const remindDays = r === "" ? null : Number(r);
+    const notifyTime = $("#subTime").value || "09:00";
+    data = {
+      kind: "sub", title, body, amount, cycle, nextDate,
+      dom: old && old.dom && old.nextDate === nextDate ? old.dom : parseYmd(nextDate).getDate(),
+      notify: remindDays != null, remindDays, notifyTime,
+      offsets: remindDays != null ? [remindDays * 1440] : [], // 何分前に通知するか（サーバーが使う）
+      at: atOf(nextDate, notifyTime)
+    };
+  } else {
+    data = { kind: "note", title, body };
+  }
+  data.updatedAt = serverTimestamp();
+  if (mdlg.id) updateDoc(doc(memosCol, mdlg.id), data).catch(saveError);
+  else addDoc(memosCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
+  $("#memoDialog").close();
+});
+$("#memoCancel").onclick = () => $("#memoDialog").close();
+$("#memoDelete").onclick = () => {
+  if (!mdlg.id) return;
+  const what = mdlg.kind === "sub" ? "サブスク" : "メモ";
+  if (!confirm(`この${what}を削除しますか？（元に戻せません）`)) return;
+  deleteDoc(doc(memosCol, mdlg.id)).catch(saveError);
+  $("#memoDialog").close();
 };
 
 // 日付が変わったら「今日」「期限切れ」を更新する

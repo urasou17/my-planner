@@ -234,3 +234,32 @@ label.check:has(input:disabled) { color: var(--muted); }
 .blk.short .btitle { overflow: hidden; text-overflow: ellipsis; }
 .nowline { position: absolute; z-index: 3; left: calc(var(--gut) - 4px); right: 0; height: 2px; background: var(--late); pointer-events: none; }
 .nowline::before { content: ""; position: absolute; left: -4px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--late); }
+
+/* ---------- メモ・サブスク ---------- */
+.memobar { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 4px; }
+.subsum {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  background: rgba(47, 111, 228, .08); border: 1px solid rgba(47, 111, 228, .25); border-radius: 10px;
+  padding: 10px 14px; margin-bottom: 8px;
+}
+.sumlabel { font-size: 13px; color: var(--muted); }
+.sumval { font-size: 22px; font-weight: 700; color: var(--accent); }
+.sumyear { font-size: 13px; color: var(--muted); margin-left: auto; }
+.item.memo { padding-left: 6px; }
+.item.memo .body { align-items: center; }
+.mleft { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mleft .title { font-weight: 700; }
+.minfo { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.memo.sub { border-left: 3px solid var(--accent); }
+.price { font-weight: 700; white-space: nowrap; }
+textarea {
+  font: inherit; font-size: 16px; color: var(--ink); width: 100%; resize: vertical;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+}
+textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+input[type=number] {
+  font: inherit; font-size: 16px; color: var(--ink); width: 100%;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0;
+}
+.tab span { white-space: nowrap; }
