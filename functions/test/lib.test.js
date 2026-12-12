@@ -244,6 +244,10 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     assert.equal(L.ymdJst(L.nextOccurrenceMs(ev, after)), "2026-12-28");
     assert.equal(L.occursOn({ date: "2026-01-31", repeat: "monthly" }, "2026-02-28"), true);
     assert.equal(L.occursOn({ date: "2026-12-12", repeat: "weekdays" }, "2026-12-13"), false);
+    // 「この日だけ削除」した日は飛ばす
+    const sk = { ...ev, skip: ["2026-12-28"] };
+    assert.equal(L.occursOn(sk, "2026-12-28"), false);
+    assert.equal(L.ymdJst(L.nextOccurrenceMs(sk, after)), "2026-12-30");
   });
 
   await test("繰り返しの予定：終わった回の通知時刻を次の回へ進め、その通知も予約する", async () => {

@@ -81,6 +81,7 @@ const wdOf = (day) => new Date(dayMs(day)).getUTCDay();
 const addDay = (day, n) => new Date(dayMs(day) + n * 86400000).toISOString().slice(0, 10);
 function occursOn(ev, day) {
   if (!ev.date || day < ev.date) return false;
+  if (Array.isArray(ev.skip) && ev.skip.includes(day)) return false; // 「この日だけ削除」した日
   if (day === ev.date) return true;
   if (ev.repeatUntil && day > ev.repeatUntil) return false;
   const wd = wdOf(day);

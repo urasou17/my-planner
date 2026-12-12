@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261212-5">
+<link rel="stylesheet" href="style.css?v=20261212-6">
 </head>
 <body>
 
@@ -107,7 +107,11 @@
   <!-- ===== 共有スペース ===== -->
   <!-- 日程調整（候補日に○△×） -->
   <main id="sDatesView" class="wrap view" hidden>
-    <p class="lphint" id="sDatesHint">○の多い順に並びます。日付を押すと、だれが○△×か見られます</p>
+    <div id="sDatesMode" class="seg wide" role="group" aria-label="表示">
+      <button id="sdModeCal" type="button" aria-pressed="true">カレンダー</button>
+      <button id="sdModeList" type="button" aria-pressed="false">○の多い順</button>
+    </div>
+    <p class="lphint" id="sDatesHint"></p>
     <div id="sDatesList"></div>
   </main>
   <!-- 共有メモ -->
@@ -307,6 +311,12 @@
   <div id="searchResults"></div>
 </dialog>
 
+<!-- 選ぶ画面（「この日だけ削除」など） -->
+<dialog id="choiceDialog" class="actsheet">
+  <p id="choiceTitle" class="acttitle"></p>
+  <div id="choiceBtns"></div>
+</dialog>
+
 <!-- 長押しで出るメニュー -->
 <dialog id="actDialog" class="actsheet">
   <p id="actTitle" class="acttitle"></p>
@@ -316,6 +326,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261212-5"></script>
+<script type="module" src="app.js?v=20261212-6"></script>
 </body>
 </html>

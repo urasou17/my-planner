@@ -508,6 +508,7 @@ cursor.setHours(0, 0, 0, 0);
 // 繰り返しの予定が、その日にあるか
 function occursOn(ev, day) {
   if (!ev.date || day < ev.date) return false;
+  if (Array.isArray(ev.skip) && ev.skip.includes(day)) return false; // 「この日だけ削除」した日
   if (day === ev.date) return true;
   if (!ev.repeat || !REPEAT[ev.repeat]) return false;
   if (ev.repeatUntil && day > ev.repeatUntil) return false;
@@ -679,7 +680,7 @@ function dayList(day, today) {
     body.type = "button";
     body.setAttribute("aria-label", `予定「${e.title}」（長押しで編集・削除）`);
     body.append(el("span", "time", timeLabel(e)), el("span", "title", e.title || ""));
-    longPress(body, () => itemMenu("event", id));
+    longPress(body, () => itemMenu("event", id, day));
     li.append(body);
     ul.append(li);
   }
@@ -759,7 +760,7 @@ function allDayChips(key, max) {
     b.type = "button";
     b.title = e.title || "";
     b.setAttribute("aria-label", `終日の予定「${e.title}」（長押しで編集・削除）`);
-    longPress(b, () => itemMenu("event", id));
+    longPress(b, () => itemMenu("event", id, key));
     chips.push(b);
   }
   for (const [id, t] of tks.filter(([, t]) => !t.dueTime)) {
@@ -854,7 +855,7 @@ function renderSchedule() {
       b.setAttribute("aria-label", `${when} ${x.it.title || ""}（長押しで編集・削除）`);
       if (week) b.append(el("span", "btitle", x.it.title || ""));
       else b.append(el("span", "btime", when), el("span", "btitle", x.it.title || ""));
-      longPress(b, () => itemMenu(isEv ? "event" : "task", x.id));
+      longPress(b, () => itemMenu(isEv ? "event" : "task", x.id, key));
       col.append(b);
     }
     if (key === today) {
@@ -1106,7 +1107,7 @@ $("#itemForm").addEventListener("submit", (e) => {
       notify, notifyOpts: opts, offsets: offsetsFor(opts, start)
     };
     data.rec = !!data.repeat; // 繰り返しの予定（サーバーが通知の時刻を次の回へ進める）
-    data.at = data.repeat ? nextOccurrenceAt(data, Date.now()) : atOf(date, start);
+    data.at = data.repeat ? nextOccurrenceAt({ ...data, skip: old && old.skip }, Date.now()) : atOf(date, start);
     if (isShift) {
       const breakMin = Math.max(0, Math.min(600, Math.round(Number($("#itemBreak").value) || 0)));
       const wage = $("#itemWage").value === "" ? null : Math.max(0, Math.min(100000, Math.round(Number($("#itemWage").value) || 0)));
@@ -1141,13 +1142,32 @@ $("#itemForm").addEventListener("submit", (e) => {
   }
 });
 $("#itemCancel").onclick = () => $("#itemDialog").close();
-function deleteItem(kind, id) {
+function deleteItem(kind, id, day) {
   const it = kind === "task" ? tasks.get(id) : events.get(id);
+  // 繰り返しの予定は「この日だけ」か「すべての回」かを選ぶ
+  if (kind !== "task" && it && it.repeat && day) {
+    const what = it.kind === "shift" ? "シフト" : "予定";
+    choose(`この${what}を削除します`, [
+      { label: `この日（${dueLabel(day)}）だけ削除`, fn: () => skipDay(id, day) },
+      { label: "すべての回を削除", cls: "danger", fn: () => deleteDoc(doc(eventsCol, id)).catch(saveError) }
+    ]);
+    return false;
+  }
   const what = kind === "task" ? "タスク" : it && it.kind === "shift" ? "シフト" : "予定";
   const rec = kind !== "task" && it && it.repeat ? "\n繰り返しの予定は、すべての回が消えます。" : "";
   if (!confirm(`この${what}を削除しますか？（元に戻せません）${rec}`)) return false;
   deleteDoc(doc(kind === "task" ? tasksCol : eventsCol, id)).catch(saveError);
   return true;
+}
+// 繰り返しの予定を、その日だけお休みにする（通知の時刻も次の回へ）
+function skipDay(id, day) {
+  const e = events.get(id);
+  if (!e) return;
+  const skip = [...new Set([...(Array.isArray(e.skip) ? e.skip : []), day])].sort().slice(-200);
+  const next = nextOccurrenceAt({ ...e, skip }, Date.now());
+  const upd = { skip };
+  if (e.start) upd.at = next; // 次の回がなければ null（通知しない）
+  updateDoc(doc(eventsCol, id), upd).then(() => toast(`${dueLabel(day)}の分だけ削除しました`)).catch(saveError);
 }
 $("#itemDelete").onclick = () => {
   if (dlg.id && deleteItem(dlg.kind === "task" ? "task" : "event", dlg.id)) $("#itemDialog").close();
@@ -1360,11 +1380,31 @@ $("#actEdit").onclick = () => { $("#actDialog").close(); if (act) act.onEdit(); 
 $("#actDelete").onclick = () => { $("#actDialog").close(); if (act) act.onDelete(); };
 $("#actCancel").onclick = () => $("#actDialog").close();
 $("#actDialog").addEventListener("click", (e) => { if (e.target === $("#actDialog")) $("#actDialog").close(); }); // 外側を押したら閉じる
-function itemMenu(kind, id) {
+function itemMenu(kind, id, day) {
   const it = kind === "event" ? events.get(id) : tasks.get(id);
   if (!it) return;
-  openMenu(it.title || "", () => openDialog(kind, id), () => deleteItem(kind, id));
+  openMenu(it.title || "", () => openDialog(kind, id), () => deleteItem(kind, id, day));
 }
+
+// いくつかの中から選ぶ小さな画面（最後に「キャンセル」）
+function choose(title, options) {
+  const dlgEl = $("#choiceDialog");
+  $("#choiceTitle").textContent = title;
+  const box = $("#choiceBtns");
+  box.textContent = "";
+  for (const o of options) {
+    const b = el("button", o.cls || "", o.label);
+    b.type = "button";
+    b.onclick = () => { dlgEl.close(); o.fn(); };
+    box.append(b);
+  }
+  const c = el("button", "", "キャンセル");
+  c.type = "button";
+  c.onclick = () => dlgEl.close();
+  box.append(c);
+  dlgEl.showModal();
+}
+$("#choiceDialog").addEventListener("click", (e) => { if (e.target === $("#choiceDialog")) $("#choiceDialog").close(); });
 function memoMenu(id) {
   const m = memos.get(id);
   if (!m) return;
@@ -1495,11 +1535,131 @@ function renderShared() {
   renderSMembers();
 }
 
+// 日程調整の表示：カレンダー（タップ・なぞって○△×）か、○の多い順の一覧
+let sdMode = store.get("planner.sdMode") === "list" ? "list" : "cal";
+let sdMonth = null; // カレンダーで表示している月（1日）
+function setSdMode(m) { sdMode = m; store.set("planner.sdMode", m); renderSDates(); }
+$("#sdModeCal").onclick = () => setSdMode("cal");
+$("#sdModeList").onclick = () => setSdMode("list");
+const cycleMark = (v) => (v === "o" ? "t" : v === "t" ? "x" : v === "x" ? null : "o");
+function saveMarks(changes) {
+  if (!sh.me) return;
+  for (const [did, v] of changes) {
+    updateDoc(sRef("dates", did), { [`answers.${sh.me}`]: v == null ? deleteField() : v }).catch(saveError);
+  }
+}
+
+function renderPollCal(box) {
+  const today = ymd(new Date());
+  const byDay = new Map([...sh.dates].map(([id, d]) => [d.date, [id, d]]));
+  if (!sdMonth) {
+    const days = [...byDay.keys()].sort();
+    const first = days.find((d) => d >= today) || days[days.length - 1] || today;
+    const d = parseYmd(first);
+    sdMonth = new Date(d.getFullYear(), d.getMonth(), 1);
+  }
+  const nav = el("div", "calbar pcnav");
+  const prev = el("button", "", "‹");
+  prev.type = "button";
+  prev.setAttribute("aria-label", "前の月");
+  prev.onclick = () => { sdMonth = new Date(sdMonth.getFullYear(), sdMonth.getMonth() - 1, 1); renderSDates(); };
+  const next = el("button", "", "›");
+  next.type = "button";
+  next.setAttribute("aria-label", "次の月");
+  next.onclick = () => { sdMonth = new Date(sdMonth.getFullYear(), sdMonth.getMonth() + 1, 1); renderSDates(); };
+  nav.append(prev, el("h2", null, `${sdMonth.getFullYear()}年${sdMonth.getMonth() + 1}月`), next);
+  box.append(nav);
+
+  const grid = el("div", "pollcal");
+  for (let i = 0; i < 7; i++) grid.append(el("div", "wd" + (i === 0 ? " sun" : i === 6 ? " sat" : ""), WEEK[i]));
+  const first = sdMonth;
+  const start = addDays(first, -first.getDay());
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  const weeks = Math.ceil((first.getDay() + last.getDate()) / 7);
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(start, i);
+    const key = ymd(d);
+    const hit = byDay.get(key);
+    const past = key < today;
+    const c = el(hit && !past && sh.me ? "button" : "div", "pc" + (hit ? " cand" : "") + (past ? " past" : "") + (key === today ? " today" : "")
+      + (d.getMonth() !== first.getMonth() ? " other" : "") + (d.getDay() === 0 ? " sun" : d.getDay() === 6 ? " sat" : ""));
+    c.append(el("span", "pcnum", String(d.getDate())));
+    if (hit) {
+      const [id, data] = hit;
+      const ans = data.answers || {};
+      const mine = sh.me ? ans[sh.me] : null;
+      c.dataset.did = id;
+      c.append(el("span", "pcmark a" + (mine || "n"), mine ? MARK[mine] : ""));
+      let o = 0;
+      for (const [mid, v] of Object.entries(ans)) if (v === "o" && sh.members.has(mid)) o++;
+      c.append(el("span", "pccnt", `○${o}`));
+      if (c.tagName === "BUTTON") {
+        c.type = "button";
+        c.setAttribute("aria-label", `${dueLabel(key)} あなたの印：${mine ? MARK[mine] : "なし"}（押すと切り替え）`);
+        // キーボードで押したときは1つずつ切り替える
+        c.addEventListener("click", (e) => { if (e.detail === 0) saveMarks(new Map([[id, cycleMark(mine)]])); });
+      }
+    }
+    grid.append(c);
+  }
+  // タップで切り替え、指でなぞると同じ印をまとめて付ける（指を離したときに保存）
+  let drag = null;
+  const target = (x, y) => {
+    const t = document.elementFromPoint(x, y);
+    const c = t && t.closest("button.pc.cand");
+    return c && grid.contains(c) ? c : null;
+  };
+  const paint = (c) => {
+    const did = c.dataset.did;
+    if (drag.changes.has(did)) return;
+    drag.changes.set(did, drag.value);
+    const m = c.querySelector(".pcmark");
+    m.className = "pcmark a" + (drag.value || "n");
+    m.textContent = drag.value ? MARK[drag.value] : "";
+    c.classList.add("painting");
+  };
+  grid.addEventListener("pointerdown", (e) => {
+    if (!sh.me || e.button > 0) return;
+    const c = target(e.clientX, e.clientY);
+    if (!c) return;
+    e.preventDefault();
+    const d = sh.dates.get(c.dataset.did);
+    drag = { value: cycleMark(d && d.answers ? d.answers[sh.me] : null), changes: new Map() };
+    paint(c);
+    try { grid.setPointerCapture(e.pointerId); } catch { /* 無視 */ }
+  });
+  grid.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const c = target(e.clientX, e.clientY);
+    if (c) paint(c);
+  });
+  const finish = () => {
+    if (!drag) return;
+    const ch = drag.changes;
+    drag = null;
+    if (ch.size > 1 && navigator.vibrate) navigator.vibrate(10);
+    saveMarks(ch);
+  };
+  grid.addEventListener("pointerup", finish);
+  grid.addEventListener("pointercancel", finish);
+  grid.addEventListener("lostpointercapture", finish); // 途中で画面が書き換わっても、そこまでの分は保存する
+  box.append(grid);
+  const legend = el("div", "pclegend");
+  legend.append(el("span", "ao", "○ 行ける"), el("span", "at", "△ たぶん"), el("span", "ax", "× 行けない"), el("span", "pccntl", "右下の数字＝○の人数"));
+  box.append(legend);
+}
+
 // 日程調整：○の多い順（同じなら△の多い順、日付の早い順）。過ぎた日は下にまとめる
 function renderSDates() {
   const list = $("#sDatesList");
   list.textContent = "";
+  $("#sdModeCal").setAttribute("aria-pressed", String(sdMode === "cal"));
+  $("#sdModeList").setAttribute("aria-pressed", String(sdMode === "list"));
+  $("#sDatesHint").textContent = sdMode === "cal"
+    ? (sh.me ? "候補日をタップすると ○→△→×→空 の順に切り替わります。指でなぞると、同じ印をまとめて付けられます" : "名前を選ぶと、○△×を付けられます")
+    : "○の多い順に並びます。日付を押すと、だれが○△×か見られます";
   if (sh.error) { list.append(el("p", "msg", sh.error)); return; }
+  if (sdMode === "cal" && sh.dates.size) { renderPollCal(list); return; }
   const today = ymd(new Date());
   const rows = [...sh.dates].map(([id, d]) => {
     const c = { o: 0, t: 0, x: 0 };

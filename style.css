@@ -437,3 +437,29 @@ input[type=number] {
   dialog::backdrop { background: rgba(0, 0, 0, .6); }
   .wk .col.today { background: rgba(91, 147, 255, .08); }
 }
+
+/* ---------- 日程調整のカレンダー（タップ・なぞって○△×） ---------- */
+#sDatesMode { margin: 2px 0 6px; }
+.pcnav { margin: 4px 0 6px; }
+.pollcal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pc {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  min-height: 58px; padding: 3px 2px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px;
+}
+.pc.other { opacity: .35; }
+.pc.cand { background: var(--panel); border-color: var(--line); color: var(--ink); }
+.pc.cand.past { opacity: .45; }
+button.pc.cand { cursor: pointer; }
+.pc.today .pcnum { background: var(--accent); color: var(--on-accent); border-radius: 999px; min-width: 20px; text-align: center; font-weight: 700; }
+.pc.sun .pcnum { color: var(--late); }
+.pc.sat .pcnum { color: var(--accent); }
+.pcnum { font-size: 12px; line-height: 1.5; }
+.pcmark { font-size: 22px; font-weight: 700; line-height: 1.1; min-height: 24px; }
+.pcmark.ao { color: var(--ok); }
+.pcmark.at { color: var(--mid); }
+.pcmark.ax { color: var(--late); }
+.pccnt { position: absolute; right: 4px; bottom: 2px; font-size: 10px; color: var(--ok); font-weight: 700; }
+.pc.painting { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.pclegend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-top: 8px; font-weight: 700; }
+.pccntl { color: var(--muted); font-weight: 400; margin-left: auto; }
+.pc.today .pcnum, .pc.today.sun .pcnum, .pc.today.sat .pcnum { color: var(--on-accent); }
