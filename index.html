@@ -34,13 +34,19 @@
       <button id="logout" class="link" type="button">ログアウト</button>
     </div>
   </header>
+  <div id="notifyBar" class="notifybar wrap" hidden>
+    <span>締め切りの通知を受け取るには</span>
+    <button id="notifyBtn" type="button" class="small primary">通知を許可</button>
+  </div>
   <p id="syncMsg" class="msg wrap" role="status"></p>
+  <p id="pausedMsg" class="pausedmsg wrap" role="status" hidden></p>
 
   <!-- タスク画面 -->
   <main id="tasksView" class="wrap view">
     <form id="addForm" class="add">
       <input id="newTitle" type="text" maxlength="100" placeholder="やること（例：レポート提出）" aria-label="やること" autocomplete="off" required>
       <input id="newDue" type="date" aria-label="期限（なくてもOK）">
+      <input id="newTime" type="time" aria-label="締め切り時刻（なくてもOK）">
       <button type="submit" class="primary">追加</button>
     </form>
     <div id="lists"></div>
@@ -87,6 +93,10 @@
     <input id="itemTitle" type="text" maxlength="100" required autocomplete="off">
     <label for="itemDate" id="itemDateLabel">日付</label>
     <input id="itemDate" type="date">
+    <div id="dueTimeBox">
+      <label for="itemDueTime">締め切り時刻（空欄なら時刻なし）</label>
+      <input id="itemDueTime" type="time">
+    </div>
     <div id="timeBox">
       <label class="check"><input id="itemAllDay" type="checkbox"> 終日</label>
       <div id="timeRow" class="timerow">
@@ -95,6 +105,8 @@
         <input id="itemEnd" type="time" aria-label="終了時刻">
       </div>
     </div>
+    <label class="check"><input id="itemNotify" type="checkbox" checked> 通知する（1時間前・5分前）</label>
+    <p id="notifyHint" class="hint"></p>
     <div class="acts">
       <button id="itemDelete" type="button" class="danger">削除</button>
       <button id="itemCancel" type="button">キャンセル</button>

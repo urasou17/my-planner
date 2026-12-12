@@ -1,0 +1,14 @@
+{
+  "name": "my-planner-functions",
+  "private": true,
+  "description": "my-planner の通知を送るサーバー側プログラム",
+  "main": "index.js",
+  "engines": { "node": "22" },
+  "scripts": {
+    "test": "node test/lib.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.6.0",
+    "firebase-functions": "^7.4.0"
+  }
+}

@@ -7,8 +7,11 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp
+  collection, doc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, Timestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import {
+  getMessaging, getToken, onMessage, isSupported as messagingSupported
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-messaging.js";
 
 // Firebase の接続先（公開しても問題ない設定値。安全性は Firestore のルールで守る）
 const firebaseConfig = {
@@ -19,6 +22,9 @@ const firebaseConfig = {
   messagingSenderId: "983633183783",
   appId: "1:983633183783:web:bc04798b04bd5bc7fcfa02"
 };
+
+// 通知用の公開鍵（Firebase コンソール →「Cloud Messaging」→「ウェブプッシュ証明書」。公開して問題ない値）
+const VAPID_KEY = "";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -64,6 +70,14 @@ function dueLabel(due) {
   const label = `${date.getMonth() + 1}/${date.getDate()}(${WEEK[date.getDay()]})`;
   return date.getFullYear() === new Date().getFullYear() ? label : `${date.getFullYear()}/${label}`;
 }
+// 日付 "YYYY-MM-DD" と時刻 "HH:MM" から、その瞬間（通知の基準）を作る
+function atOf(day, time) {
+  if (!day || !time) return null;
+  const [h, m] = time.split(":").map(Number);
+  const d = parseYmd(day);
+  d.setHours(h, m, 0, 0);
+  return Timestamp.fromDate(d);
+}
 function timeLabel(ev) {
   if (!ev.start) return "終日";
   return ev.end ? `${ev.start}〜${ev.end}` : ev.start;
@@ -100,12 +114,15 @@ let events = new Map();
 let tasksCol = null;
 let eventsCol = null;
 let unsubs = [];
+let currentUser = null;
 
 onAuthStateChanged(auth, (user) => {
   unsubs.forEach((u) => u());
   unsubs = [];
   tasks = new Map();
   events = new Map();
+  currentUser = user;
+  setPaused(null);
   if (!user) {
     $("#app").hidden = true;
     $("#landing").hidden = false;
@@ -135,7 +152,82 @@ onAuthStateChanged(auth, (user) => {
     snap.forEach((d) => events.set(d.id, d.data()));
     renderAll();
   }, onErr));
+  // 通知が止まっているか（無料の範囲の8割に近づくとサーバーが止める）
+  unsubs.push(onSnapshot(doc(db, "status", "notify"), (snap) => setPaused(snap.exists() ? snap.data() : null), (e) => console.warn(e)));
+  syncNotifyBtn();
 });
+
+// ---------- 通知 ----------
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const notifyApi = "Notification" in window && "serviceWorker" in navigator && "PushManager" in window;
+let messaging = null;
+
+function syncNotifyBtn() {
+  const granted = notifyApi && Notification.permission === "granted";
+  $("#notifyBar").hidden = !currentUser || granted;
+  if (currentUser && granted) ensureToken(false); // 許可済みなら、この端末の登録を最新にしておく
+}
+
+// この端末に通知を届けるための登録（トークン）を Firestore に保存する
+async function ensureToken(loud) {
+  try {
+    if (!VAPID_KEY) { if (loud) toast("通知の準備がまだ終わっていません"); return; }
+    if (!(await messagingSupported())) { if (loud) toast("このブラウザは通知に対応していません"); return; }
+    const reg = await navigator.serviceWorker.register("firebase-messaging-sw.js");
+    if (!messaging) {
+      messaging = getMessaging(app);
+      // アプリを開いているときに届いた通知は、画面下に表示する
+      onMessage(messaging, (p) => {
+        const n = p.notification || {};
+        toast([n.title, n.body].filter(Boolean).join("：") || "通知が届きました");
+      });
+    }
+    const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
+    if (!token || !currentUser) return;
+    const key = "planner.fcmToken." + currentUser.uid;
+    if (store.get(key) !== token) {
+      await setDoc(doc(db, "users", currentUser.uid, "tokens", token), {
+        token, ua: navigator.userAgent.slice(0, 200), updatedAt: serverTimestamp()
+      });
+      store.set(key, token);
+    }
+    if (loud) toast("通知をオンにしました");
+    return true;
+  } catch (e) {
+    console.error(e);
+    if (loud) toast("通知の設定に失敗しました。もう一度試してください");
+  }
+  return false;
+}
+
+$("#notifyBtn").onclick = async () => {
+  if (!notifyApi) {
+    toast(isIOS && !standalone
+      ? "ホーム画面に追加したアイコンから開くと、通知を許可できます"
+      : "このブラウザは通知に対応していません");
+    return;
+  }
+  const p = await Notification.requestPermission();
+  if (p !== "granted") {
+    toast("通知が許可されませんでした（iPhoneの「設定」→「通知」から変更できます）");
+    return;
+  }
+  if (await ensureToken(true)) $("#notifyBar").hidden = true;
+};
+
+// 通知が止まっているときは、背景の色を変えて知らせる
+function setPaused(st) {
+  const until = st && st.paused && st.until && st.until.toDate ? st.until.toDate() : null;
+  const on = !!(st && st.paused && (!until || until > new Date()));
+  document.documentElement.classList.toggle("paused", on);
+  document.querySelector('meta[name="theme-color"]').content = on ? "#3b1e24" : "#16181d";
+  const msg = $("#pausedMsg");
+  msg.hidden = !on;
+  msg.textContent = on
+    ? `無料の範囲の8割に近づいたため、通知を止めています。${until ? `${until.getMonth() + 1}/${until.getDate()} ${String(until.getHours()).padStart(2, "0")}:${String(until.getMinutes()).padStart(2, "0")}に自動で再開します。` : ""}`
+    : "";
+}
 
 function renderAll() {
   renderTasks();
@@ -164,9 +256,14 @@ $("#addForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const title = $("#newTitle").value.trim().slice(0, 100);
   if (!title || !tasksCol) return;
-  const due = $("#newDue").value || null;
-  addDoc(tasksCol, { title, due, done: false, createdAt: serverTimestamp() }).catch(saveError);
+  const dueTime = $("#newTime").value || null;
+  // 時刻だけ入れたときは今日の締め切りにする
+  const due = $("#newDue").value || (dueTime ? ymd(new Date()) : null);
+  addDoc(tasksCol, {
+    title, due, dueTime, notify: true, at: atOf(due, dueTime), done: false, createdAt: serverTimestamp()
+  }).catch(saveError);
   $("#newTitle").value = "";
+  $("#newTime").value = "";
   $("#newTitle").focus();
 });
 
@@ -189,8 +286,9 @@ function taskRow(id, t, today) {
   body.append(el("span", "title", t.title || ""));
   if (t.due) {
     const cls = !t.done && t.due < today ? "due late" : t.due === today ? "due today" : "due";
-    body.append(el("span", cls, dueLabel(t.due)));
+    body.append(el("span", cls, dueLabel(t.due) + (t.dueTime ? ` ${t.dueTime}` : "")));
   }
+  if (t.dueTime) body.append(el("span", "dtime", `${t.dueTime}まで`)); // カレンダーの一覧用
   body.onclick = () => openDialog("task", id);
   li.append(check, body);
   return li;
@@ -423,9 +521,21 @@ function setKind(kind) {
   $("#itemDateLabel").textContent = isEv ? "日付" : "期限（空欄なら期限なし）";
   $("#itemDate").required = isEv;
   $("#timeBox").hidden = !isEv;
+  $("#dueTimeBox").hidden = isEv;
+  syncNotifyHint();
 }
-function syncAllDay() { $("#timeRow").hidden = $("#itemAllDay").checked; }
+function syncAllDay() { $("#timeRow").hidden = $("#itemAllDay").checked; syncNotifyHint(); }
 $("#itemAllDay").onchange = syncAllDay;
+// 時刻がないと通知できないので、そのときは切り替えを押せなくする
+function syncNotifyHint() {
+  const isEv = dlg.kind === "event";
+  const hasTime = !!$("#itemDate").value && (isEv
+    ? !$("#itemAllDay").checked && !!$("#itemStart").value
+    : !!$("#itemDueTime").value);
+  $("#itemNotify").disabled = !hasTime;
+  $("#notifyHint").textContent = hasTime ? "" : isEv ? "開始時刻を入れると通知できます" : "期限の日付と時刻を入れると通知できます";
+}
+for (const id of ["#itemDate", "#itemDueTime", "#itemStart"]) $(id).addEventListener("input", syncNotifyHint);
 $("#kindEvent").onclick = () => setKind("event");
 $("#kindTask").onclick = () => setKind("task");
 
@@ -442,6 +552,8 @@ function openDialog(kind, id, presetDate) {
   $("#itemAllDay").checked = data && isEv ? !data.start : false;
   $("#itemStart").value = data && isEv ? data.start || "" : "";
   $("#itemEnd").value = data && isEv ? data.end || "" : "";
+  $("#itemDueTime").value = data && !isEv ? data.dueTime || "" : "";
+  $("#itemNotify").checked = data ? data.notify !== false : true;
   syncAllDay();
   $("#itemDialog").showModal();
   if (!id) $("#itemTitle").focus();
@@ -459,12 +571,15 @@ $("#itemForm").addEventListener("submit", (e) => {
     let end = allDay ? null : $("#itemEnd").value || null;
     if (!start) end = null; // 開始なしは終日あつかい
     if (start && end && end < start) { toast("終了時刻が開始時刻より前になっています"); return; }
-    const data = { title, date, start, end };
+    const notify = $("#itemNotify").checked;
+    const data = { title, date, start, end, notify, at: atOf(date, start) };
     if (dlg.id) updateDoc(doc(eventsCol, dlg.id), data).catch(saveError);
     else addDoc(eventsCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
   } else {
-    if (dlg.id) updateDoc(doc(tasksCol, dlg.id), { title, due: date }).catch(saveError);
-    else addDoc(tasksCol, { title, due: date, done: false, createdAt: serverTimestamp() }).catch(saveError);
+    const dueTime = date ? $("#itemDueTime").value || null : null;
+    const data = { title, due: date, dueTime, notify: $("#itemNotify").checked, at: atOf(date, dueTime) };
+    if (dlg.id) updateDoc(doc(tasksCol, dlg.id), data).catch(saveError);
+    else addDoc(tasksCol, { ...data, done: false, createdAt: serverTimestamp() }).catch(saveError);
   }
   $("#itemDialog").close();
 });
@@ -483,4 +598,4 @@ setInterval(() => {
   const d = ymd(new Date());
   if (d !== lastDay) { lastDay = d; renderAll(); }
 }, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) renderAll(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderAll(); if (currentUser) syncNotifyBtn(); } });
