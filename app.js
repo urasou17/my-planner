@@ -3,11 +3,11 @@
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut
+  getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut, signInAnonymously
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, Timestamp
+  collection, doc, addDoc, setDoc, getDoc, updateDoc, deleteDoc, deleteField, onSnapshot, serverTimestamp, Timestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import {
   getMessaging, getToken, onMessage, isSupported as messagingSupported
@@ -156,6 +156,19 @@ let memosCol = null;
 let unsubs = [];
 let currentUser = null;
 
+// 招待リンク（…#join=スペースID.鍵）から開いたときは、その情報を端末に覚えておく
+let joinInfo = null;
+{
+  const m = location.hash.match(/^#join=([\w-]{1,128})\.([\w-]{16,64})$/);
+  if (m) {
+    store.set("planner.join", JSON.stringify({ sid: m[1], key: m[2] }));
+    history.replaceState(null, "", location.pathname + location.search); // 鍵をアドレス欄に残さない
+  }
+  try { joinInfo = JSON.parse(store.get("planner.join") || "null"); } catch { joinInfo = null; }
+  if (!joinInfo || typeof joinInfo.sid !== "string" || typeof joinInfo.key !== "string") joinInfo = null;
+}
+let guestMode = false; // 招待リンクで参加した人（共有スペースだけ使える）
+
 onAuthStateChanged(auth, (user) => {
   unsubs.forEach((u) => u());
   unsubs = [];
@@ -163,13 +176,37 @@ onAuthStateChanged(auth, (user) => {
   events = new Map();
   memos = new Map();
   currentUser = user;
+  stopShared();
   setPaused(null);
+  guestMode = false;
+  $("#joining").hidden = true;
   if (!user) {
     $("#app").hidden = true;
+    if (joinInfo) {
+      // ゲスト：名前を選ぶだけで参加できるよう、匿名でログインする
+      $("#landing").hidden = true;
+      $("#joining").hidden = false;
+      $("#joinMsg").textContent = "参加の準備をしています…";
+      signInAnonymously(auth).catch((e) => {
+        console.error(e);
+        $("#joinMsg").textContent = e && (e.code === "auth/operation-not-allowed" || e.code === "auth/admin-restricted-operation")
+          ? "ホストの準備がまだ終わっていません。少し待ってから、もう一度リンクを開いてください。"
+          : "参加できませんでした。通信状況を確認して、もう一度リンクを開いてください。";
+      });
+      return;
+    }
     $("#landing").hidden = false;
     return;
   }
   $("#landing").hidden = true;
+  if (user.isAnonymous) {
+    if (!joinInfo) { signOut(auth); return; }
+    guestMode = true;
+    $("#app").hidden = false;
+    startShared({ sid: joinInfo.sid, key: joinInfo.key, host: false });
+    setAppMode("shared");
+    return;
+  }
   $("#app").hidden = false;
   $("#who").textContent = user.displayName || user.email || "";
   tasksCol = collection(db, "users", user.uid, "tasks");
@@ -201,7 +238,7 @@ onAuthStateChanged(auth, (user) => {
   }, onErr));
   // 通知が止まっているか（無料の範囲の8割に近づくとサーバーが止める）
   unsubs.push(onSnapshot(doc(db, "status", "notify"), (snap) => setPaused(snap.exists() ? snap.data() : null), (e) => console.warn(e)));
-  syncNotifyBtn();
+  setAppMode(store.get("planner.mode") === "shared" ? "shared" : "personal");
 });
 
 // ---------- 通知 ----------
@@ -212,8 +249,9 @@ let messaging = null;
 
 function syncNotifyBtn() {
   const granted = notifyApi && Notification.permission === "granted";
-  $("#notifyBar").hidden = !currentUser || granted;
-  if (currentUser && granted) ensureToken(false); // 許可済みなら、この端末の登録を最新にしておく
+  const personal = currentUser && !currentUser.isAnonymous;
+  $("#notifyBar").hidden = !personal || granted || mode === "shared";
+  if (personal && granted) ensureToken(false); // 許可済みなら、この端末の登録を最新にしておく
 }
 
 // この端末に通知を届けるための登録（トークン）を Firestore に保存する
@@ -289,12 +327,17 @@ const VIEWS = {
   sched: { main: "#schedView", tab: "#tabSched", title: "スケジュール" },
   add: { main: "#addView", tab: "#tabAdd", title: "追加" },
   cal: { main: "#calView", tab: "#tabCal", title: "カレンダー" },
-  memo: { main: "#memoView", tab: "#tabMemo", title: "メモ" }
+  memo: { main: "#memoView", tab: "#tabMemo", title: "メモ" },
+  // 共有スペース
+  sdates: { main: "#sDatesView", tab: "#tabSDates", title: "日程調整", shared: true },
+  smemo: { main: "#sMemoView", tab: "#tabSMemo", title: "共有メモ", shared: true },
+  smembers: { main: "#sMembersView", tab: "#tabSMembers", title: "メンバー", shared: true }
 };
-let view = VIEWS[store.get("planner.view")] ? store.get("planner.view") : "tasks";
+let mode = "personal"; // "personal"（個人）または "shared"（共有スペース）
+let view = VIEWS[store.get("planner.view")] && !VIEWS[store.get("planner.view")].shared ? store.get("planner.view") : "tasks";
 function showView(v) {
   view = v;
-  store.set("planner.view", v);
+  if (v !== "add") store.set(mode === "shared" ? "planner.sview" : "planner.view", v);
   for (const [key, x] of Object.entries(VIEWS)) {
     $(x.main).hidden = key !== v;
     if (key === v) $(x.tab).setAttribute("aria-current", "page");
@@ -305,8 +348,11 @@ function showView(v) {
 }
 $("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
 $("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); renderSchedule(); };
-$("#tabAdd").onclick = () => { showView("add"); syncWeekFromBtn(); openAdd(addKind); };
+$("#tabAdd").onclick = () => { showView("add"); syncWeekFromBtn(); openAdd(null); };
 $("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
+$("#tabSDates").onclick = () => showView("sdates");
+$("#tabSMemo").onclick = () => showView("smemo");
+$("#tabSMembers").onclick = () => showView("smembers");
 $("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
 showView(view);
 
@@ -946,9 +992,10 @@ function renderMemos() {
   list.append(ul);
 }
 
-let mdlg = { id: null, mode: "add" };
+// scope: "personal"（自分のメモ）または "shared"（共有メモ）
+let mdlg = { id: null, mode: "add", scope: "personal" };
 function fillMemoForm(id) {
-  const m = id ? memos.get(id) : null;
+  const m = id ? (mdlg.scope === "shared" ? sh.memos : memos).get(id) : null;
   $("#memoHead").textContent = "メモを編集";
   $("#memoHead").hidden = mdlg.mode === "add";
   $("#memoDelete").hidden = !id;
@@ -956,8 +1003,8 @@ function fillMemoForm(id) {
   $("#memoTitle").value = m ? m.title || "" : "";
   $("#memoBody").value = m ? m.body || "" : "";
 }
-function openMemo(id) {
-  mdlg = { id, mode: "edit" };
+function openMemo(id, scope = "personal") {
+  mdlg = { id, mode: "edit", scope };
   $("#memoDialog").append($("#memoForm"));
   fillMemoForm(id);
   $("#memoDialog").showModal();
@@ -965,10 +1012,19 @@ function openMemo(id) {
 $("#memoForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const title = $("#memoTitle").value.trim().slice(0, 100);
-  if (!title || !memosCol) return;
-  const data = { kind: "note", title, body: $("#memoBody").value.slice(0, 2000), updatedAt: serverTimestamp() };
-  if (mdlg.id) updateDoc(doc(memosCol, mdlg.id), data).catch(saveError);
-  else addDoc(memosCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
+  const body = $("#memoBody").value.slice(0, 2000);
+  if (!title) return;
+  if (mdlg.scope === "shared") {
+    if (!sh.sid || !sh.me) return;
+    const data = { title, body, updatedAt: serverTimestamp() };
+    if (mdlg.id) updateDoc(sRef("memos", mdlg.id), data).catch(saveError);
+    else addDoc(sCol("memos"), { ...data, createdBy: sh.me, createdAt: serverTimestamp() }).catch(saveError);
+  } else {
+    if (!memosCol) return;
+    const data = { kind: "note", title, body, updatedAt: serverTimestamp() };
+    if (mdlg.id) updateDoc(doc(memosCol, mdlg.id), data).catch(saveError);
+    else addDoc(memosCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
+  }
   if (mdlg.mode === "add") {
     toast("メモを追加しました");
     fillMemoForm(null);
@@ -978,39 +1034,61 @@ $("#memoForm").addEventListener("submit", (e) => {
   }
 });
 $("#memoCancel").onclick = () => $("#memoDialog").close();
-function deleteMemo(id) {
+function deleteMemo(id, scope = "personal") {
   if (!confirm("このメモを削除しますか？（元に戻せません）")) return false;
-  deleteDoc(doc(memosCol, id)).catch(saveError);
+  deleteDoc(scope === "shared" ? sRef("memos", id) : doc(memosCol, id)).catch(saveError);
   return true;
 }
 $("#memoDelete").onclick = () => {
-  if (mdlg.id && deleteMemo(mdlg.id)) $("#memoDialog").close();
+  if (mdlg.id && deleteMemo(mdlg.id, mdlg.scope)) $("#memoDialog").close();
 };
 
-// ---------- 追加画面（タスク・予定・メモの追加はここだけ） ----------
-let addKind = ["task", "event", "memo"].includes(store.get("planner.addKind")) ? store.get("planner.addKind") : "task";
+// ---------- 追加画面（追加はここだけ） ----------
+// 個人: タスク・予定・メモ。共有スペース: 候補日（ホスト）・メモ・メンバー（ホスト）
+const FORMS = [["#itemForm", "#itemDialog"], ["#memoForm", "#memoDialog"], ["#dateForm", "#dateDialog"], ["#memberForm", "#memberDialog"]];
+const ADD_BTN = { task: "#addKindTask", event: "#addKindEvent", memo: "#addKindMemo", date: "#addKindDate", member: "#addKindMember" };
+let addKind = null;
+function addKinds() {
+  if (mode !== "shared") return ["task", "event", "memo"];
+  return sh.host ? ["date", "memo", "member"] : ["memo"];
+}
 function openAdd(kind) {
+  const kinds = addKinds();
+  const key = mode === "shared" ? "planner.saddKind" : "planner.addKind";
+  if (!kinds.includes(kind)) kind = kinds.includes(store.get(key)) ? store.get(key) : kinds[0];
   addKind = kind;
-  store.set("planner.addKind", kind);
-  for (const [k, id] of [["task", "#addKindTask"], ["event", "#addKindEvent"], ["memo", "#addKindMemo"]]) {
+  store.set(key, kind);
+  for (const [k, id] of Object.entries(ADD_BTN)) {
+    $(id).hidden = !kinds.includes(k);
     $(id).setAttribute("aria-pressed", String(k === kind));
   }
+  $("#addKind").hidden = kinds.length < 2;
   const host = $("#addHost");
+  for (const [f, d] of FORMS) if ($(f).parentElement === host) $(d).append($(f));
+  host.querySelectorAll(".addmsg").forEach((e) => e.remove());
+  if (mode === "shared" && !sh.me) {
+    host.append(el("p", "addmsg empty", "先に「メンバー」で自分の名前を選んでください。"));
+    return;
+  }
   if (kind === "memo") {
-    if ($("#itemForm").parentElement === host) $("#itemDialog").append($("#itemForm"));
     host.append($("#memoForm"));
-    mdlg = { id: null, mode: "add" };
+    mdlg = { id: null, mode: "add", scope: mode === "shared" ? "shared" : "personal" };
     fillMemoForm(null);
+  } else if (kind === "date") {
+    host.append($("#dateForm"));
+    ddlg = { id: null, mode: "add" };
+    fillDateForm(null);
+  } else if (kind === "member") {
+    host.append($("#memberForm"));
+    mbdlg = { id: null, mode: "add" };
+    fillMemberForm(null);
   } else {
-    if ($("#memoForm").parentElement === host) $("#memoDialog").append($("#memoForm"));
     host.append($("#itemForm"));
     dlg = { kind, id: null, mode: "add" };
     fillItemForm(kind, null, kind === "event" ? ymd(new Date()) : "");
   }
 }
-$("#addKindTask").onclick = () => openAdd("task");
-$("#addKindEvent").onclick = () => openAdd("event");
-$("#addKindMemo").onclick = () => openAdd("memo");
+for (const [k, id] of Object.entries(ADD_BTN)) $(id).onclick = () => openAdd(k);
 
 // ---------- 長押しで出るメニュー（編集・削除） ----------
 // 長押しのあと指を離したときの「クリック」が、開いたメニューを押してしまわないようにする
@@ -1073,10 +1151,398 @@ function memoMenu(id) {
   openMenu(m.title || "", () => openMemo(id), () => deleteMemo(id));
 }
 
+// ---------- 共有スペース ----------
+// spaces/{ホストのID}: 名簿（members）・参加の記録（sessions）・候補日（dates）・共有メモ（memos）
+const sh = {
+  sid: null, key: null, host: false, me: null, space: null, error: "",
+  members: new Map(), dates: new Map(), memos: new Map(), unsubs: [], started: false
+};
+const sRef = (...p) => doc(db, "spaces", sh.sid, ...p);
+const sCol = (name) => collection(db, "spaces", sh.sid, name);
+const MARK = { o: "○", t: "△", x: "×" };
+const openDates = new Set();
+const openSMemos = new Set();
+
+function stopShared() {
+  sh.unsubs.forEach((u) => u());
+  Object.assign(sh, { sid: null, key: null, host: false, me: null, space: null, error: "", unsubs: [], started: false });
+  sh.members = new Map(); sh.dates = new Map(); sh.memos = new Map();
+}
+function randKey() {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  return btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function memberName(id) {
+  const m = sh.members.get(id);
+  return m ? m.name || "" : "（名簿にいない人）";
+}
+function sortedMembers() {
+  return [...sh.members].sort((a, b) => (a[0] === "host" ? -1 : b[0] === "host" ? 1 : (a[1].order || 0) - (b[1].order || 0)));
+}
+function inviteLink() {
+  return sh.space ? `${location.origin}${location.pathname}#join=${sh.sid}.${sh.space.inviteKey}` : "";
+}
+
+// ホストは、はじめて開いたときに共有スペースを作る
+async function ensureSpace() {
+  const ref = doc(db, "spaces", sh.sid);
+  let exists = false;
+  try { exists = (await getDoc(ref)).exists(); } catch (e) { if (!e || e.code !== "permission-denied") throw e; }
+  if (exists) return;
+  await setDoc(ref, { hostUid: currentUser.uid, name: "共有スペース", inviteKey: randKey(), createdAt: serverTimestamp() });
+  const name = (currentUser.displayName || "ホスト").trim().split(/\s+/)[0].slice(0, 30);
+  await setDoc(doc(db, "spaces", sh.sid, "members", "host"), { name, order: 0, createdAt: serverTimestamp() });
+}
+
+async function startShared(opts) {
+  if (sh.started && sh.sid === opts.sid) return;
+  stopShared();
+  Object.assign(sh, { sid: opts.sid, key: opts.key || null, host: !!opts.host, me: opts.host ? "host" : null, started: true });
+  renderShared();
+  try {
+    if (sh.host) await ensureSpace();
+    else await setDoc(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), { key: sh.key, joinedAt: serverTimestamp() }, { merge: true });
+  } catch (e) {
+    console.error(e);
+    sh.error = sh.host
+      ? "共有スペースの準備がまだできていません（Firestore のルールの反映が必要です）。"
+      : "このリンクでは参加できません。ホストに新しい招待リンクをもらってください。";
+    renderShared();
+    return;
+  }
+  const onErr = (e) => {
+    console.error(e);
+    if (!sh.error) sh.error = sh.host ? "共有スペースを読み込めませんでした。" : "共有スペースに入れなくなりました。ホストに新しい招待リンクをもらってください。";
+    renderShared();
+  };
+  const listen = (q, fn) => sh.unsubs.push(onSnapshot(q, fn, onErr));
+  listen(sRef(), (snap) => { sh.space = snap.exists() ? snap.data() : null; renderShared(); });
+  for (const [name, key] of [["members", "members"], ["dates", "dates"], ["memos", "memos"]]) {
+    listen(sCol(name), (snap) => {
+      const m = new Map();
+      snap.forEach((d) => m.set(d.id, d.data()));
+      sh[key] = m;
+      renderShared();
+    });
+  }
+  if (!sh.host) {
+    listen(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), (snap) => {
+      const was = sh.me;
+      sh.me = snap.exists() ? snap.get("memberId") || null : null;
+      renderShared();
+      if (!sh.me && view !== "smembers") showView("smembers");
+      if (!was && sh.me && view === "smembers") showView("sdates");
+      if (view === "add") openAdd(addKind);
+    });
+  }
+}
+
+// 個人 ⇄ 共有スペース の切り替え（背景の色も変わる）
+function sharedTarget() {
+  if (joinInfo && joinInfo.sid !== currentUser.uid) return { sid: joinInfo.sid, key: joinInfo.key, host: false };
+  return { sid: currentUser.uid, host: true };
+}
+function setAppMode(m) {
+  mode = m;
+  if (!guestMode) store.set("planner.mode", m);
+  const sharedOn = m === "shared";
+  document.documentElement.classList.toggle("shared", sharedOn);
+  document.querySelector('meta[name="theme-color"]').content = sharedOn ? "#eaf6ee" : "#ffffff";
+  for (const b of document.querySelectorAll(".tabbar [data-mode]")) b.hidden = b.dataset.mode !== m;
+  $("#sharedBtn").hidden = guestMode;
+  $("#sharedBtn").setAttribute("aria-pressed", String(sharedOn));
+  $("#sharedBtn").textContent = sharedOn ? "個人にもどる" : "共有スペース";
+  $("#meName").hidden = !guestMode;
+  if (sharedOn && !guestMode && currentUser) startShared(sharedTarget());
+  const key = sharedOn ? "planner.sview" : "planner.view";
+  const saved = store.get(key);
+  const ok = (v) => VIEWS[v] && !!VIEWS[v].shared === sharedOn && v !== "add";
+  showView(ok(saved) ? saved : sharedOn ? "sdates" : "tasks");
+  syncWeekFromBtn();
+  syncNotifyBtn();
+  if (sharedOn) renderShared();
+  else { renderAll(); }
+}
+$("#sharedBtn").onclick = () => setAppMode(mode === "shared" ? "personal" : "shared");
+
+function renderShared() {
+  if (!sh.started) return;
+  $("#meName").textContent = sh.me ? `${memberName(sh.me)}として参加中` : "";
+  renderSDates();
+  renderSMemos();
+  renderSMembers();
+}
+
+// 日程調整：○の多い順（同じなら△の多い順、日付の早い順）。過ぎた日は下にまとめる
+function renderSDates() {
+  const list = $("#sDatesList");
+  list.textContent = "";
+  if (sh.error) { list.append(el("p", "msg", sh.error)); return; }
+  const today = ymd(new Date());
+  const rows = [...sh.dates].map(([id, d]) => {
+    const c = { o: 0, t: 0, x: 0 };
+    for (const [mid, v] of Object.entries(d.answers || {})) if (sh.members.has(mid) && c[v] != null) c[v]++;
+    return { id, d, c, past: (d.date || "") < today };
+  });
+  rows.sort((A, B) => (A.past - B.past) || (B.c.o - A.c.o) || (B.c.t - A.c.t) || (A.d.date || "").localeCompare(B.d.date || ""));
+  if (!rows.length) {
+    list.append(el("p", "empty", sh.host ? "候補日はまだありません。下の「追加」から候補日を入れましょう。" : "候補日はまだありません。ホストが追加するのを待ちましょう。"));
+    return;
+  }
+  const total = sh.members.size;
+  const ul = el("ul");
+  let first = true;
+  for (const { id, d, c, past } of rows) {
+    const isOpen = openDates.has(id);
+    const li = el("li", "item sdate" + (past ? " past" : "") + (isOpen ? " open" : ""));
+    const body = el("button", "body");
+    body.type = "button";
+    body.setAttribute("aria-expanded", String(isOpen));
+    body.setAttribute("aria-label", `${dueLabel(d.date)} ○${c.o} △${c.t} ×${c.x}（押すと、だれが○△×か見られます）`);
+    const left = el("span", "mleft");
+    const dl = el("span", "title", dueLabel(d.date));
+    if (first && !past && c.o > 0) dl.append(el("span", "best", "いちばん多い"));
+    left.append(dl);
+    if (d.note) left.append(el("span", "minfo", d.note));
+    const cnt = el("span", "counts");
+    cnt.append(el("span", "co", `○${c.o}`), el("span", "ct", `△${c.t}`), el("span", "cx", `×${c.x}`));
+    if (total) cnt.append(el("span", "cn", `未${Math.max(0, total - c.o - c.t - c.x)}`));
+    body.append(left, cnt);
+    body.addEventListener("click", () => { if (openDates.has(id)) openDates.delete(id); else openDates.add(id); renderSDates(); });
+    if (sh.host) longPress(body, () => dateMenu(id));
+    li.append(body);
+    if (!past) first = false; // 「いちばん多い」は先頭の1件だけ
+    // 自分の○△×
+    if (sh.me && !past) {
+      const mine = (d.answers || {})[sh.me];
+      const ans = el("div", "ans");
+      ans.append(el("span", "anslabel", "あなた"));
+      for (const v of ["o", "t", "x"]) {
+        const b = el("button", "ansbtn a" + v, MARK[v]);
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(mine === v));
+        b.setAttribute("aria-label", `${dueLabel(d.date)}に${MARK[v]}を付ける`);
+        b.onclick = () => setAnswer(id, v);
+        ans.append(b);
+      }
+      li.append(ans);
+    }
+    if (isOpen) {
+      const who = el("ul", "who");
+      for (const [mid, m] of sortedMembers()) {
+        const v = (d.answers || {})[mid];
+        const row = el("li", "whorow");
+        row.append(el("span", "whoname", m.name + (mid === "host" ? "（ホスト）" : "")), el("span", "whomark a" + (v || "n"), v ? MARK[v] : "－"));
+        who.append(row);
+      }
+      li.append(who);
+    }
+    ul.append(li);
+  }
+  list.append(ul);
+}
+function setAnswer(id, v) {
+  const d = sh.dates.get(id);
+  if (!d || !sh.me) return;
+  const cur = (d.answers || {})[sh.me];
+  updateDoc(sRef("dates", id), { [`answers.${sh.me}`]: cur === v ? deleteField() : v }).catch(saveError);
+}
+
+// 共有メモ（編集・削除は書いた人とホストだけ）
+function renderSMemos() {
+  const list = $("#sMemoList");
+  list.textContent = "";
+  if (sh.error) { list.append(el("p", "msg", sh.error)); return; }
+  const upd = (m) => (m.updatedAt && m.updatedAt.toMillis ? m.updatedAt.toMillis() : Number.MAX_SAFE_INTEGER);
+  const notes = [...sh.memos].sort((a, b) => upd(b[1]) - upd(a[1]));
+  const ul = el("ul");
+  for (const [id, m] of notes) {
+    const isOpen = openSMemos.has(id);
+    const li = el("li", "item memo note" + (isOpen ? " open" : ""));
+    const body = el("button", "body");
+    body.type = "button";
+    body.setAttribute("aria-expanded", String(isOpen));
+    const left = el("span", "mleft");
+    left.append(el("span", "title", m.title || ""), el("span", "mby", `${memberName(m.createdBy)}が書きました`));
+    if (isOpen) left.append(el("span", "mfull", m.body || "（本文なし）"));
+    else {
+      const preview = (m.body || "").replace(/\s+/g, " ").trim();
+      if (preview) left.append(el("span", "minfo", preview.slice(0, 80)));
+    }
+    body.append(left, el("span", "mchev", isOpen ? "▲" : "▼"));
+    longPress(body, () => {
+      if (sh.host || m.createdBy === sh.me) openMenu(m.title || "", () => openMemo(id, "shared"), () => deleteMemo(id, "shared"));
+      else toast("編集・削除できるのは、書いた人とホストだけです");
+    });
+    body.addEventListener("click", () => { if (openSMemos.has(id)) openSMemos.delete(id); else openSMemos.add(id); renderSMemos(); });
+    li.append(body);
+    ul.append(li);
+  }
+  if (!notes.length) ul.append(el("li", "none", "共有メモはありません。下の「追加」から書けます。"));
+  list.append(ul);
+}
+
+// メンバー（名簿・招待リンク）
+function renderSMembers() {
+  const box = $("#sMembersBox");
+  box.textContent = "";
+  if (sh.error) { box.append(el("p", "msg", sh.error)); return; }
+  const others = sortedMembers().filter(([id]) => id !== "host");
+  if (!sh.host && !sh.me) {
+    // ゲスト：名簿から自分の名前を選ぶ
+    box.append(el("h2", "sh2", "あなたはだれですか？"), el("p", "lphint", "名簿から自分の名前を選んでください。"));
+    const grid = el("div", "pick");
+    for (const [id, m] of others) {
+      const b = el("button", "pickbtn", m.name);
+      b.type = "button";
+      b.onclick = () => setDoc(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), { key: sh.key, memberId: id }, { merge: true }).catch(saveError);
+      grid.append(b);
+    }
+    if (!others.length) grid.append(el("p", "empty", "まだ名簿がありません。ホストに名前を登録してもらってください。"));
+    box.append(grid);
+    return;
+  }
+  if (sh.host) {
+    const inv = el("section", "invite");
+    inv.append(el("h2", "sh2", "招待リンク"), el("p", "lphint", "このリンクを送ると、名簿から名前を選ぶだけで参加できます（ログイン不要）。"));
+    const input = el("input", "invlink");
+    input.type = "text";
+    input.readOnly = true;
+    input.value = inviteLink();
+    input.setAttribute("aria-label", "招待リンク");
+    input.onfocus = () => input.select();
+    const row = el("div", "invbtns");
+    const share = el("button", "small primary", navigator.share ? "送る" : "コピー");
+    share.type = "button";
+    share.onclick = async () => {
+      const url = inviteLink();
+      if (!url) return;
+      try {
+        if (navigator.share) await navigator.share({ title: "共有スペースへの招待", text: "このリンクから参加してください", url });
+        else { await navigator.clipboard.writeText(url); toast("招待リンクをコピーしました"); }
+      } catch (e) { if (e && e.name !== "AbortError") { input.select(); toast("リンクを長押ししてコピーしてください"); } }
+    };
+    const renew = el("button", "small danger", "リンクを作り直す");
+    renew.type = "button";
+    renew.onclick = () => {
+      if (!confirm("リンクを作り直しますか？\n今までのリンクで参加している人は、入れなくなります（新しいリンクで参加し直せば、名前を選ぶだけで続きから使えます）。")) return;
+      updateDoc(sRef(), { inviteKey: randKey() }).then(() => toast("新しいリンクを作りました")).catch(saveError);
+    };
+    row.append(share, renew);
+    inv.append(input, row);
+    box.append(inv);
+  } else {
+    const meBox = el("section", "invite");
+    meBox.append(el("h2", "sh2", `${memberName(sh.me)}として参加中`));
+    const row = el("div", "invbtns");
+    const re = el("button", "small", "名前を選び直す");
+    re.type = "button";
+    re.onclick = () => setDoc(doc(db, "spaces", sh.sid, "sessions", currentUser.uid), { key: sh.key, memberId: null }, { merge: true }).catch(saveError);
+    const leave = el("button", "small danger", "この端末で参加をやめる");
+    leave.type = "button";
+    leave.onclick = () => {
+      if (!confirm("この端末での参加をやめますか？（もう一度招待リンクを開けば参加できます）")) return;
+      try { localStorage.removeItem("planner.join"); } catch { /* 無視 */ }
+      joinInfo = null;
+      signOut(auth);
+    };
+    row.append(re, leave);
+    meBox.append(row);
+    box.append(meBox);
+  }
+  const ros = el("section", "roster");
+  ros.append(el("h2", "sh2", `名簿（${sh.members.size}人）`));
+  if (sh.host) ros.append(el("p", "lphint", "メンバーは下の「追加」から登録できます。長押しで名前の変更・削除。"));
+  const ul = el("ul");
+  for (const [id, m] of sortedMembers()) {
+    const li = el("li", "item member");
+    const body = el("button", "body");
+    body.type = "button";
+    body.append(el("span", "title", m.name + (id === "host" ? "（ホスト）" : "") + (id === sh.me ? "　← あなた" : "")));
+    if (sh.host) longPress(body, () => memberMenu(id));
+    li.append(body);
+    ul.append(li);
+  }
+  ros.append(ul);
+  box.append(ros);
+}
+
+// 候補日のフォーム（追加画面・編集ダイアログ）
+let ddlg = { id: null, mode: "add" };
+function fillDateForm(id) {
+  const d = id ? sh.dates.get(id) : null;
+  $("#dateHead").hidden = ddlg.mode === "add";
+  $("#dateCancel").hidden = ddlg.mode === "add";
+  $("#sDate").value = d ? d.date || "" : "";
+  $("#sDateNote").value = d ? d.note || "" : "";
+}
+$("#dateForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!sh.host || !sh.sid) return;
+  const date = $("#sDate").value;
+  if (!date) { toast("候補日を入れてください"); return; }
+  if ([...sh.dates].some(([id, d]) => d.date === date && id !== ddlg.id)) { toast("その日はもう候補に入っています"); return; }
+  const note = $("#sDateNote").value.trim().slice(0, 30);
+  if (ddlg.id) updateDoc(sRef("dates", ddlg.id), { date, note }).catch(saveError);
+  else addDoc(sCol("dates"), { date, note, answers: {}, createdAt: serverTimestamp() }).catch(saveError);
+  if (ddlg.mode === "add") { toast(`候補日（${dueLabel(date)}）を追加しました`); fillDateForm(null); }
+  else $("#dateDialog").close();
+});
+$("#dateCancel").onclick = () => $("#dateDialog").close();
+function dateMenu(id) {
+  const d = sh.dates.get(id);
+  if (!d) return;
+  openMenu(dueLabel(d.date), () => {
+    ddlg = { id, mode: "edit" };
+    $("#dateDialog").append($("#dateForm"));
+    fillDateForm(id);
+    $("#dateDialog").showModal();
+  }, () => {
+    if (!confirm(`候補日（${dueLabel(d.date)}）を削除しますか？みんなの○△×も消えます（元に戻せません）`)) return;
+    deleteDoc(sRef("dates", id)).catch(saveError);
+  });
+}
+
+// メンバー（名簿）のフォーム
+let mbdlg = { id: null, mode: "add" };
+function fillMemberForm(id) {
+  const m = id ? sh.members.get(id) : null;
+  $("#memberHead").hidden = mbdlg.mode === "add";
+  $("#memberCancel").hidden = mbdlg.mode === "add";
+  $("#sMemberName").value = m ? m.name || "" : "";
+}
+$("#memberForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!sh.host || !sh.sid) return;
+  const name = $("#sMemberName").value.trim().slice(0, 30);
+  if (!name) return;
+  if ([...sh.members].some(([id, m]) => m.name === name && id !== mbdlg.id)) { toast("同じ名前の人がもういます"); return; }
+  if (mbdlg.id) updateDoc(sRef("members", mbdlg.id), { name }).catch(saveError);
+  else addDoc(sCol("members"), { name, order: Date.now(), createdAt: serverTimestamp() }).catch(saveError);
+  if (mbdlg.mode === "add") { toast(`${name}さんを名簿に追加しました`); fillMemberForm(null); $("#sMemberName").focus(); }
+  else $("#memberDialog").close();
+});
+$("#memberCancel").onclick = () => $("#memberDialog").close();
+function memberMenu(id) {
+  const m = sh.members.get(id);
+  if (!m) return;
+  openMenu(m.name, () => {
+    mbdlg = { id, mode: "edit" };
+    $("#memberDialog").append($("#memberForm"));
+    fillMemberForm(id);
+    $("#memberDialog").showModal();
+  }, () => {
+    if (id === "host") { toast("ホストは名簿から外せません"); return; }
+    if (!confirm(`${m.name}さんを名簿から外しますか？（この人の○△×は数えられなくなります）`)) return;
+    deleteDoc(sRef("members", id)).catch(saveError);
+  });
+}
+
 // 日付が変わったら「今日」「期限切れ」を更新する
 let lastDay = ymd(new Date());
 setInterval(() => {
   const d = ymd(new Date());
-  if (d !== lastDay) { lastDay = d; renderAll(); }
+  if (d !== lastDay) { lastDay = d; renderAll(); renderShared(); }
 }, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderAll(); if (currentUser) syncNotifyBtn(); } });

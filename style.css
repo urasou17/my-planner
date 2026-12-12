@@ -303,3 +303,45 @@ input[type=number] {
 .mfull { font-size: 14px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; font-weight: 400; line-height: 1.6; }
 .mchev { font-size: 10px; color: var(--muted); flex: none; align-self: flex-start; padding-top: 4px; }
 .item.memo.open { border-color: rgba(47, 111, 228, .4); }
+
+/* ---------- 共有スペース ---------- */
+:root.shared { --bg: #eef8f1; --panel: #ffffff; --line: #cfe6d6; --accent: #1f8a4c; }
+:root.shared .tabbar { background: rgba(238, 248, 241, .97); }
+:root.shared #pausedMsg, :root.shared #notifyBar { display: none !important; }
+.sharedbtn { white-space: nowrap; border-color: #1f8a4c; color: #1f8a4c; font-weight: 700; }
+.sharedbtn[aria-pressed=true] { background: #1f8a4c; color: #fff; }
+.mename { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45vw; }
+.acct { display: flex; justify-content: flex-end; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 28px; }
+.sh2 { font-size: 15px; margin: 18px 0 6px; }
+
+/* 日程調整 */
+.item.sdate { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 8px 8px 12px; }
+.item.sdate .body { padding: 8px 0 6px; }
+.item.sdate.past { opacity: .55; }
+.best { font-size: 11px; font-weight: 700; color: #fff; background: #1f8a4c; border-radius: 999px; padding: 1px 8px; margin-left: 8px; vertical-align: 2px; }
+.counts { display: flex; gap: 8px; font-weight: 700; font-size: 14px; white-space: nowrap; flex: none; }
+.co, .ao { color: #1f8a4c; }
+.ct, .at { color: #b45309; }
+.cx, .ax { color: #d93025; }
+.cn, .an { color: var(--muted); font-weight: 400; font-size: 12px; align-self: center; }
+.ans { display: flex; align-items: center; gap: 6px; }
+.anslabel { font-size: 12px; color: var(--muted); margin-right: 4px; }
+.ansbtn { flex: 1; max-width: 80px; padding: 6px 0; font-size: 18px; line-height: 1.2; border-radius: 8px; background: var(--bg); }
+.ansbtn[aria-pressed=true].ao { background: #1f8a4c; border-color: #1f8a4c; color: #fff; }
+.ansbtn[aria-pressed=true].at { background: #b45309; border-color: #b45309; color: #fff; }
+.ansbtn[aria-pressed=true].ax { background: #d93025; border-color: #d93025; color: #fff; }
+.who { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.whorow { display: flex; justify-content: space-between; font-size: 14px; padding: 3px 2px; }
+.whomark { font-weight: 700; min-width: 24px; text-align: center; }
+
+/* 共有メモ */
+.mby { font-size: 11px; color: var(--muted); }
+
+/* メンバー */
+.invite { margin-bottom: 8px; }
+.invlink { width: 100%; font-size: 13px !important; color: var(--muted) !important; }
+.invbtns { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.invbtns .danger { margin-left: auto; }
+.pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-top: 8px; }
+.pickbtn { padding: 14px 8px; font-size: 16px; font-weight: 700; background: var(--panel); }
+.item.member .body { padding: 12px 6px; }

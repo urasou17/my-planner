@@ -9,5 +9,74 @@ service cloud.firestore {
     match /status/{docId} {
       allow read: if request.auth != null;
     }
+
+    // ---------- 共有スペース（spaces/ホストのID） ----------
+    // ホスト: 作った人（Googleでログイン）。ゲスト: 招待リンク（鍵）で参加し、名簿から名前を選んだ人（匿名ログイン）。
+    // リンクを作り直す（鍵を変える）と、古いリンクで参加した人は自動で入れなくなる。
+    function spacePath(sid) { return /databases/$(database)/documents/spaces/$(sid); }
+    function sessPath(sid) { return /databases/$(database)/documents/spaces/$(sid)/sessions/$(request.auth.uid); }
+    function isHost(sid) {
+      return request.auth != null && get(spacePath(sid)).data.hostUid == request.auth.uid;
+    }
+    function isGuest(sid) {
+      return request.auth != null && exists(sessPath(sid))
+        && get(sessPath(sid)).data.key == get(spacePath(sid)).data.inviteKey;
+    }
+    // 名簿の中の「自分」（ホストは "host"）
+    function me(sid) { return isHost(sid) ? "host" : get(sessPath(sid)).data.get('memberId', null); }
+    function isMember(sid) { return isHost(sid) || (isGuest(sid) && get(sessPath(sid)).data.get('memberId', null) is string); }
+    function shortText(v, n) { return v is string && v.size() <= n; }
+
+    match /spaces/{sid} {
+      allow read: if isHost(sid) || isGuest(sid);
+      // 自分のIDの共有スペースだけ作れる（ゲストの匿名ログインでは作れない）
+      allow create: if request.auth != null && sid == request.auth.uid
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.inviteKey is string && request.resource.data.inviteKey.size() >= 16;
+      allow update: if isHost(sid) && request.resource.data.hostUid == resource.data.hostUid
+        && request.resource.data.inviteKey is string && request.resource.data.inviteKey.size() >= 16;
+      allow delete: if isHost(sid);
+
+      // 名簿（ホストだけが作る・直す）
+      match /members/{mid} {
+        allow read: if isHost(sid) || isGuest(sid);
+        allow write: if isHost(sid)
+          && (request.resource == null || shortText(request.resource.data.name, 30));
+      }
+
+      // 参加の記録（端末ごと）。正しい鍵を持っている人だけが作れる
+      match /sessions/{uid} {
+        allow read: if request.auth != null && (request.auth.uid == uid || isHost(sid));
+        allow create, update: if request.auth != null && request.auth.uid == uid
+          && request.resource.data.key == get(spacePath(sid)).data.inviteKey
+          && (request.resource.data.get('memberId', null) == null
+              || (request.resource.data.memberId != 'host'
+                  && exists(/databases/$(database)/documents/spaces/$(sid)/members/$(request.resource.data.memberId))));
+        allow delete: if request.auth != null && (request.auth.uid == uid || isHost(sid));
+      }
+
+      // 日程調整の候補日（追加・編集・削除はホストだけ。○△×は各自が自分の分だけ）
+      match /dates/{did} {
+        allow read: if isHost(sid) || isGuest(sid);
+        allow create, delete: if isHost(sid);
+        allow update: if isHost(sid)
+          || (isMember(sid)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers'])
+              && request.resource.data.answers.diff(resource.data.get('answers', {})).affectedKeys().hasOnly([me(sid)])
+              && request.resource.data.answers.get(me(sid), 'o') in ['o', 't', 'x']);
+      }
+
+      // 共有メモ（だれでも追加できる。編集・削除は作った人とホスト）
+      match /memos/{id} {
+        allow read: if isHost(sid) || isGuest(sid);
+        allow create: if isMember(sid) && request.resource.data.createdBy == me(sid)
+          && shortText(request.resource.data.title, 100) && shortText(request.resource.data.body, 2000);
+        allow update: if (isHost(sid) || (isMember(sid) && resource.data.createdBy == me(sid)))
+          && request.resource.data.createdBy == resource.data.createdBy
+          && shortText(request.resource.data.title, 100) && shortText(request.resource.data.body, 2000);
+        allow delete: if isHost(sid) || (isMember(sid) && resource.data.createdBy == me(sid));
+      }
+    }
   }
 }
