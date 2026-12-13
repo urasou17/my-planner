@@ -1482,13 +1482,22 @@ function renderShared() {
   if (view === "add" && addKind === "date" && ddlg.mode === "add") renderDatePicker(); // 追加した日を「候補」と表示
 }
 
-// 日程調整の表示：カレンダー（タップ・なぞって○△×）か、○の多い順の一覧
+// 日程調整の表示：カレンダー（タップ・なぞって○△）か、スコア順の一覧
+// 印は ○ と △ だけ。付けていない日（以前の × も）は「なし」＝×扱い
 let sdMode = store.get("planner.sdMode") === "list" ? "list" : "cal";
 let sdMonth = null; // カレンダーで表示している月（1日）
 function setSdMode(m) { sdMode = m; store.set("planner.sdMode", m); renderSDates(); }
 $("#sdModeCal").onclick = () => setSdMode("cal");
 $("#sdModeList").onclick = () => setSdMode("list");
-const cycleMark = (v) => (v === "o" ? "t" : v === "t" ? "x" : v === "x" ? null : "o");
+const cycleMark = (v) => (v === "o" ? "t" : v === "t" ? null : "o"); // なし→○→△→なし
+const markOf = (v) => (v === "o" || v === "t" ? v : null);
+// ○・△の人数と、なし（×扱い）＝名簿の人数から○と△を引いた数
+function pollCounts(d) {
+  const c = { o: 0, t: 0, n: 0 };
+  for (const [mid, v] of Object.entries(d.answers || {})) if (sh.members.has(mid) && (v === "o" || v === "t")) c[v]++;
+  c.n = Math.max(0, sh.members.size - c.o - c.t);
+  return c;
+}
 function saveMarks(changes) {
   if (!sh.me) return;
   for (const [did, v] of changes) {
@@ -1534,12 +1543,10 @@ function renderPollCal(box) {
     if (hit) {
       const [id, data] = hit;
       const ans = data.answers || {};
-      const mine = sh.me ? ans[sh.me] : null;
+      const mine = sh.me ? markOf(ans[sh.me]) : null;
       c.dataset.did = id;
       c.append(el("span", "pcmark a" + (mine || "n"), mine ? MARK[mine] : ""));
-      let o = 0;
-      for (const [mid, v] of Object.entries(ans)) if (v === "o" && sh.members.has(mid)) o++;
-      c.append(el("span", "pccnt", `○${o}`));
+      c.append(el("span", "pccnt", `○${pollCounts(data).o}`));
       if (c.tagName === "BUTTON") {
         c.type = "button";
         c.setAttribute("aria-label", `${dueLabel(key)} あなたの印：${mine ? MARK[mine] : "なし"}（押すと切り替え）`);
@@ -1571,7 +1578,7 @@ function renderPollCal(box) {
     if (!c) return;
     e.preventDefault();
     const d = sh.dates.get(c.dataset.did);
-    drag = { value: cycleMark(d && d.answers ? d.answers[sh.me] : null), changes: new Map() };
+    drag = { value: cycleMark(d && d.answers ? markOf(d.answers[sh.me]) : null), changes: new Map() };
     paint(c);
     try { grid.setPointerCapture(e.pointerId); } catch { /* 無視 */ }
   });
@@ -1592,25 +1599,25 @@ function renderPollCal(box) {
   grid.addEventListener("lostpointercapture", finish); // 途中で画面が書き換わっても、そこまでの分は保存する
   box.append(grid);
   const legend = el("div", "pclegend");
-  legend.append(el("span", "ao", "○ 行ける"), el("span", "at", "△ たぶん"), el("span", "ax", "× 行けない"), el("span", "pccntl", "右下の数字＝○の人数"));
+  legend.append(el("span", "ao", "○ 行ける"), el("span", "at", "△ たぶん"), el("span", "an", "空白＝行けない（×扱い）"), el("span", "pccntl", "右下の数字＝○の人数"));
   box.append(legend);
 }
 
-// 日程調整：○の多い順（同じなら△の多い順、日付の早い順）。過ぎた日は下にまとめる
+// 日程調整：スコア順（なし＝×扱いが少ない順 → △が少ない順 → 日付の早い順）。過ぎた日は下にまとめる
 function renderSDates() {
   const list = $("#sDatesList");
   list.textContent = "";
   $("#sdModeCal").setAttribute("aria-pressed", String(sdMode === "cal"));
   $("#sdModeList").setAttribute("aria-pressed", String(sdMode === "list"));
-  $("#sDatesHint").textContent = !sh.me ? "名前を選ぶと、○△×を付けられます"
-    : !sdEdit ? "○△×を変えるときは「変更する」を押してください"
-    : sdMode === "cal" ? "候補日をタップすると ○→△→×→空 の順に切り替わります。指でなぞると、同じ印をまとめて付けられます"
-    : "自分の○△×を押して変えられます";
+  $("#sDatesHint").textContent = !sh.me ? "名前を選ぶと、○△を付けられます"
+    : !sdEdit ? "○△を変えるときは「変更する」を押してください"
+    : sdMode === "cal" ? "候補日をタップすると ○→△→なし の順に切り替わります（なし＝×扱い）。指でなぞると、同じ印をまとめて付けられます"
+    : "自分の○△を押して変えられます";
   if (sh.error) { list.append(el("p", "msg", sh.error)); return; }
   if (sh.me && sh.dates.size) {
     const bar = el("div", "editbar" + (sdEdit ? " on" : ""));
     if (sdEdit) bar.append(el("span", "editnow", "変更中"));
-    const b = el("button", "small" + (sdEdit ? "" : " primary"), sdEdit ? "変更を終える" : "○△×を変更する");
+    const b = el("button", "small" + (sdEdit ? "" : " primary"), sdEdit ? "変更を終える" : "○△を変更する");
     b.type = "button";
     b.id = "sdEditBtn";
     b.onclick = () => { sdEdit = !sdEdit; renderSDates(); if (!sdEdit) toast("変更を終えました"); };
@@ -1619,17 +1626,12 @@ function renderSDates() {
   }
   if (sdMode === "cal" && sh.dates.size) { renderPollCal(list); return; }
   const today = ymd(new Date());
-  const rows = [...sh.dates].map(([id, d]) => {
-    const c = { o: 0, t: 0, x: 0 };
-    for (const [mid, v] of Object.entries(d.answers || {})) if (sh.members.has(mid) && c[v] != null) c[v]++;
-    return { id, d, c, past: (d.date || "") < today };
-  });
-  rows.sort((A, B) => (A.past - B.past) || (B.c.o - A.c.o) || (B.c.t - A.c.t) || (A.d.date || "").localeCompare(B.d.date || ""));
+  const rows = [...sh.dates].map(([id, d]) => ({ id, d, c: pollCounts(d), past: (d.date || "") < today }));
+  rows.sort((A, B) => (A.past - B.past) || (A.c.n - B.c.n) || (A.c.t - B.c.t) || (A.d.date || "").localeCompare(B.d.date || ""));
   if (!rows.length) {
     list.append(el("p", "empty", sh.host ? "候補日はまだありません。下の「追加」から候補日を入れましょう。" : "候補日はまだありません。ホストが追加するのを待ちましょう。"));
     return;
   }
-  const total = sh.members.size;
   const ul = el("ul");
   let first = true;
   for (const { id, d, c, past } of rows) {
@@ -1638,36 +1640,35 @@ function renderSDates() {
     const body = el("button", "body");
     body.type = "button";
     body.setAttribute("aria-expanded", String(isOpen));
-    body.setAttribute("aria-label", `${dueLabel(d.date)} ○${c.o} △${c.t} ×${c.x}（押すと、だれが○△×か見られます）`);
+    body.setAttribute("aria-label", `${dueLabel(d.date)} ○${c.o} △${c.t} なし${c.n}（押すと、だれが○△か見られます）`);
     const left = el("span", "mleft");
     const dl = el("span", "title", dueLabel(d.date));
-    if (first && !past && c.o > 0) dl.append(el("span", "best", "いちばん多い"));
+    if (first && !past) dl.append(el("span", "best", "1位"));
     left.append(dl);
     if (d.note) left.append(el("span", "minfo", d.note));
     const cnt = el("span", "counts");
-    cnt.append(el("span", "co", `○${c.o}`), el("span", "ct", `△${c.t}`), el("span", "cx", `×${c.x}`));
-    if (total) cnt.append(el("span", "cn", `未${Math.max(0, total - c.o - c.t - c.x)}`));
+    cnt.append(el("span", "co", `○${c.o}`), el("span", "ct", `△${c.t}`), el("span", "cn", `なし${c.n}`));
     body.append(left, cnt);
     body.addEventListener("click", () => { if (openDates.has(id)) openDates.delete(id); else openDates.add(id); renderSDates(); });
     if (sh.host) longPress(body, () => dateMenu(id));
     li.append(body);
-    if (!past) first = false; // 「いちばん多い」は先頭の1件だけ
+    if (!past) first = false; // 「1位」は先頭の1件だけ
     // 自分の○△×（「変更する」を押しているときだけ変えられる）
     if (sh.me && !past && !sdEdit) {
-      const mine = (d.answers || {})[sh.me];
+      const mine = markOf((d.answers || {})[sh.me]);
       const ans = el("div", "ans");
-      ans.append(el("span", "anslabel", "あなた"), el("span", "ansro a" + (mine || "n"), mine ? MARK[mine] : "未回答"));
+      ans.append(el("span", "anslabel", "あなた"), el("span", "ansro a" + (mine || "n"), mine ? MARK[mine] : "なし（×扱い）"));
       li.append(ans);
     }
     if (sh.me && !past && sdEdit) {
-      const mine = (d.answers || {})[sh.me];
+      const mine = markOf((d.answers || {})[sh.me]);
       const ans = el("div", "ans");
       ans.append(el("span", "anslabel", "あなた"));
-      for (const v of ["o", "t", "x"]) {
+      for (const v of ["o", "t"]) {
         const b = el("button", "ansbtn a" + v, MARK[v]);
         b.type = "button";
         b.setAttribute("aria-pressed", String(mine === v));
-        b.setAttribute("aria-label", `${dueLabel(d.date)}に${MARK[v]}を付ける`);
+        b.setAttribute("aria-label", `${dueLabel(d.date)}に${MARK[v]}を付ける（もう一度押すと、なし）`);
         b.onclick = () => setAnswer(id, v);
         ans.append(b);
       }
@@ -1676,9 +1677,9 @@ function renderSDates() {
     if (isOpen) {
       const who = el("ul", "who");
       for (const [mid, m] of sortedMembers()) {
-        const v = (d.answers || {})[mid];
+        const v = markOf((d.answers || {})[mid]);
         const row = el("li", "whorow");
-        row.append(el("span", "whoname", m.name + (mid === "host" ? "（ホスト）" : "")), el("span", "whomark a" + (v || "n"), v ? MARK[v] : "－"));
+        row.append(el("span", "whoname", m.name + (mid === "host" ? "（ホスト）" : "")), el("span", "whomark a" + (v || "n"), v ? MARK[v] : "なし"));
         who.append(row);
       }
       li.append(who);
@@ -1690,7 +1691,7 @@ function renderSDates() {
 function setAnswer(id, v) {
   const d = sh.dates.get(id);
   if (!d || !sh.me) return;
-  const cur = (d.answers || {})[sh.me];
+  const cur = markOf((d.answers || {})[sh.me]);
   updateDoc(sRef("dates", id), { [`answers.${sh.me}`]: cur === v ? deleteField() : v }).catch(saveError);
 }
 
@@ -1742,9 +1743,9 @@ function renderSMembers() {
   const dc = el("section", "discord");
   dc.append(el("h2", "sh2", "Discord連携"));
   dc.append(el("p", "dcstate" + (linked ? " on" : ""), linked
-    ? "連携済み：Discordのチャットで ○△× とメモが使えます"
+    ? "連携済み：Discordのチャットで ○△ とメモが使えます"
     : "まだ連携していません"));
-  dc.append(el("p", "lphint", "ほかの人は、Discordのチャット上のボタン（/日程・/メモ）で ○△× とメモを使います。初めて押した人は、Discordの表示名で下の名簿に自動で入ります。"));
+  dc.append(el("p", "lphint", "ほかの人は、Discordのチャット上のボタン（/日程の「📅 カレンダーで開く」・/メモ）で ○△ とメモを使います。初めて押した人は、Discordの表示名で下の名簿に自動で入ります。"));
 
   // 連携コード（作ってから30分。書き込み直後は時刻がまだ無いので、今から30分とみなす）
   const at = tsMs(sp.discordCodeAt);
@@ -1777,7 +1778,7 @@ function renderSMembers() {
     const off = el("button", "small danger", "連携を解除");
     off.type = "button";
     off.onclick = () => {
-      if (!confirm("Discordとの連携を解除しますか？\nDiscordのボタンが使えなくなります（名簿・○△×・メモは残ります。あとで連携し直せます）。")) return;
+      if (!confirm("Discordとの連携を解除しますか？\nDiscordのボタンが使えなくなります（名簿・○△・メモは残ります。あとで連携し直せます）。")) return;
       updateDoc(sRef(), { discordGuild: deleteField(), hostDiscordId: deleteField(), discordCode: deleteField(), discordCodeAt: deleteField() })
         .then(() => toast("連携を解除しました")).catch(saveError);
     };
@@ -1934,7 +1935,7 @@ function dateMenu(id) {
     fillDateForm(id);
     $("#dateDialog").showModal();
   }, () => {
-    if (!confirm(`候補日（${dueLabel(d.date)}）を削除しますか？みんなの○△×も消えます（元に戻せません）`)) return;
+    if (!confirm(`候補日（${dueLabel(d.date)}）を削除しますか？みんなの○△も消えます（元に戻せません）`)) return;
     deleteDoc(sRef("dates", id)).catch(saveError);
   });
 }
@@ -1966,7 +1967,7 @@ function memberMenu(id) {
     $("#memberDialog").showModal();
   }, () => {
     if (id === "host") { toast("ホストは名簿から外せません"); return; }
-    if (!confirm(`${m.name}さんを名簿から外しますか？（この人の○△×は数えられなくなります。Discordでまたボタンを押すと、名簿に戻ります）`)) return;
+    if (!confirm(`${m.name}さんを名簿から外しますか？（この人の○△は数えられなくなります。Discordでまたボタンを押すと、名簿に戻ります）`)) return;
     deleteDoc(sRef("members", id)).catch(saveError);
   });
 }

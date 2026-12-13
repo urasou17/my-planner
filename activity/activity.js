@@ -2,10 +2,10 @@
 // - Discord でログイン → サーバー（Cloud Functions の discord 関数）で確かめてもらい、通行証を受け取る
 // - 以後の読み書きは、すべてサーバーを通す（Firestore には直接つながない）
 // - 入力された文字は必ず textContent で表示する
-import { DiscordSDK } from "./discord-sdk.js?v=20261213-3";
+import { DiscordSDK } from "./discord-sdk.js?v=20261213-4";
 
 const APP_ID = "1581359735347740714"; // Discord の Application ID（公開して問題ない値）
-const MARK = { o: "○", t: "△", x: "×" };
+const MARK = { o: "○", t: "△" }; // 印は ○ と △ だけ。付けていない日（以前の × も）は「なし」＝×扱い
 const WEEK = ["日", "月", "火", "水", "木", "金", "土"];
 const POLL_MS = 20000; // ほかの人の変更を取りに行く間隔
 
@@ -27,7 +27,8 @@ const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate(
 const parseYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 const dayLabel = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`; };
-const cycleMark = (v) => (v === "o" ? "t" : v === "t" ? "x" : v === "x" ? null : "o");
+const cycleMark = (v) => (v === "o" ? "t" : v === "t" ? null : "o"); // なし→○→△→なし
+const markOf = (v) => (v === "o" || v === "t" ? v : null);
 
 let toastTimer;
 function toast(text) {
@@ -43,8 +44,8 @@ const st = {
   session: null,
   data: null,          // サーバーから受け取った状態（members, dates, memos, me, isHost, spaceName）
   tab: "dates",
-  mode: "cal",         // カレンダー／○の多い順
-  edit: false,         // 「○△×を変更する」を押している間だけ変えられる
+  mode: "cal",         // カレンダー／スコア順
+  edit: false,         // 「○△を変更する」を押している間だけ変えられる
   month: null,
   open: new Set(),     // 一覧で「だれが何か」を開いている候補日
   form: null,          // メモの入力中 { id, title, body }
@@ -152,10 +153,12 @@ function render() {
   if (st.tab === "memos") renderMemos(main); else renderDates(main);
 }
 
+// ○・△の人数と、なし（×扱い）＝名簿の人数から○と△を引いた数
 function counts(d) {
   const ms = members();
-  const c = { o: 0, t: 0, x: 0 };
-  for (const [mid, v] of Object.entries(d.answers || {})) if (ms.has(mid) && c[v] != null) c[v]++;
+  const c = { o: 0, t: 0, n: 0 };
+  for (const [mid, v] of Object.entries(d.answers || {})) if (ms.has(mid) && (v === "o" || v === "t")) c[v]++;
+  c.n = Math.max(0, ms.size - c.o - c.t);
   return c;
 }
 
@@ -164,7 +167,7 @@ function renderDates(main) {
   const me = st.data.me;
   const modes = el("div", "seg");
   const mCal = btn("", "カレンダー", () => { st.mode = "cal"; render(); });
-  const mList = btn("", "○の多い順", () => { st.mode = "list"; render(); });
+  const mList = btn("", "スコア順", () => { st.mode = "list"; render(); });
   mCal.setAttribute("aria-pressed", String(st.mode === "cal"));
   mList.setAttribute("aria-pressed", String(st.mode === "list"));
   modes.append(mCal, mList);
@@ -175,15 +178,15 @@ function renderDates(main) {
   }
   const bar = el("div", "editbar" + (st.edit ? " on" : ""));
   if (st.edit) bar.append(el("span", "editnow", "変更中"));
-  bar.append(btn("small" + (st.edit ? "" : " primary"), st.edit ? "変更を終える" : "○△×を変更する", () => {
+  bar.append(btn("small" + (st.edit ? "" : " primary"), st.edit ? "変更を終える" : "○△を変更する", () => {
     st.edit = !st.edit;
     render();
     if (!st.edit) toast("変更を終えました");
   }));
   main.append(bar);
-  main.append(el("p", "hint", !st.edit ? "○△×を変えるときは「○△×を変更する」を押してください"
-    : st.mode === "cal" ? "候補日をタップすると ○→△→×→空 の順に切り替わります。指でなぞると、同じ印をまとめて付けられます"
-    : "自分の○△×を押して変えられます"));
+  main.append(el("p", "hint", !st.edit ? "○△を変えるときは「○△を変更する」を押してください"
+    : st.mode === "cal" ? "候補日をタップすると ○→△→なし の順に切り替わります（なし＝×扱い）。指でなぞると、同じ印をまとめて付けられます"
+    : "自分の○△を押して変えられます（もう一度押すと、なし＝×扱い）"));
   if (st.mode === "cal") renderCal(main, me); else renderList(main, me);
 }
 
@@ -235,7 +238,7 @@ function renderCal(main, me) {
       + (day.getMonth() !== first.getMonth() ? " other" : "") + (day.getDay() === 0 ? " sun" : day.getDay() === 6 ? " sat" : ""));
     c.append(el("span", "pcnum", String(day.getDate())));
     if (hit) {
-      const mine = (hit.answers || {})[me];
+      const mine = markOf((hit.answers || {})[me]);
       c.dataset.did = hit.id;
       c.append(el("span", "pcmark a" + (mine || "n"), mine ? MARK[mine] : ""));
       c.append(el("span", "pccnt", `○${counts(hit).o}`));
@@ -269,7 +272,7 @@ function renderCal(main, me) {
     if (!c) return;
     e.preventDefault();
     const d = dateMap().get(c.dataset.did);
-    drag = { value: cycleMark(d && d.answers ? d.answers[me] : null), changes: new Map() };
+    drag = { value: cycleMark(d && d.answers ? markOf(d.answers[me]) : null), changes: new Map() };
     st.dragging = true;
     paint(c);
     try { grid.setPointerCapture(e.pointerId); } catch { /* 無視 */ }
@@ -291,15 +294,15 @@ function renderCal(main, me) {
   grid.addEventListener("lostpointercapture", finish);
   main.append(grid);
   const legend = el("div", "legend");
-  legend.append(el("span", "ao", "○ 行ける"), el("span", "at", "△ たぶん"), el("span", "ax", "× 行けない"), el("span", "muted", "右下の数字＝○の人数"));
+  legend.append(el("span", "ao", "○ 行ける"), el("span", "at", "△ たぶん"), el("span", "an", "空白＝行けない（×扱い）"), el("span", "muted", "右下の数字＝○の人数"));
   main.append(legend);
 }
 
 function renderList(main, me) {
   const today = ymd(new Date());
   const rows = st.data.dates.map((d) => ({ d, c: counts(d), past: d.date < today }));
-  rows.sort((A, B) => (A.past - B.past) || (B.c.o - A.c.o) || (B.c.t - A.c.t) || A.d.date.localeCompare(B.d.date));
-  const total = members().size;
+  // スコア順：なし（×扱い）が少ない順 → △が少ない順 → 日付の早い順。過ぎた日は下
+  rows.sort((A, B) => (A.past - B.past) || (A.c.n - B.c.n) || (A.c.t - B.c.t) || A.d.date.localeCompare(B.d.date));
   const ul = el("ul", "list");
   let first = true;
   for (const { d, c, past } of rows) {
@@ -309,23 +312,22 @@ function renderList(main, me) {
     body.setAttribute("aria-expanded", String(isOpen));
     const left = el("span", "left");
     const t = el("span", "title", dayLabel(d.date));
-    if (first && !past && c.o > 0) t.append(el("span", "best", "いちばん多い"));
+    if (first && !past) t.append(el("span", "best", "1位"));
     left.append(t);
     if (d.note) left.append(el("span", "note", d.note));
     const cnt = el("span", "counts");
-    cnt.append(el("span", "ao", `○${c.o}`), el("span", "at", `△${c.t}`), el("span", "ax", `×${c.x}`));
-    if (total) cnt.append(el("span", "muted", `未${Math.max(0, total - c.o - c.t - c.x)}`));
+    cnt.append(el("span", "ao", `○${c.o}`), el("span", "at", `△${c.t}`), el("span", "muted", `なし${c.n}`));
     body.append(left, cnt);
     body.onclick = () => { if (st.open.has(d.id)) st.open.delete(d.id); else st.open.add(d.id); render(); };
     li.append(body);
     if (!past) first = false;
     if (!past) {
-      const mine = (d.answers || {})[me];
+      const mine = markOf((d.answers || {})[me]);
       const ans = el("div", "ans");
       ans.append(el("span", "muted", "あなた"));
-      if (!st.edit) ans.append(el("span", "ansro a" + (mine || "n"), mine ? MARK[mine] : "未回答"));
+      if (!st.edit) ans.append(el("span", "ansro a" + (mine || "n"), mine ? MARK[mine] : "なし（×扱い）"));
       else {
-        for (const v of ["o", "t", "x"]) {
+        for (const v of ["o", "t"]) {
           const b = btn("ansbtn a" + v, MARK[v], () => saveMarks(new Map([[d.id, mine === v ? null : v]])));
           b.setAttribute("aria-pressed", String(mine === v));
           ans.append(b);
@@ -337,9 +339,9 @@ function renderList(main, me) {
       const who = el("ul", "who");
       const ms = [...members().values()].sort((a, b) => (a.id === "host" ? -1 : b.id === "host" ? 1 : a.order - b.order));
       for (const m of ms) {
-        const v = (d.answers || {})[m.id];
+        const v = markOf((d.answers || {})[m.id]);
         const r = el("li");
-        r.append(el("span", null, nameOf(m.id)), el("span", "a" + (v || "n"), v ? MARK[v] : "－"));
+        r.append(el("span", null, nameOf(m.id)), el("span", "a" + (v || "n"), v ? MARK[v] : "なし"));
         who.append(r);
       }
       li.append(who);

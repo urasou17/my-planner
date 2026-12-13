@@ -219,12 +219,12 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     const s = setup();
     await s.link();
     const r = await s.press(HOST, "p:ans");
-    await s.press(HOST, "a:x", ["d1"], { components: r.data.components });
-    assert.equal(s.db.data.get("spaces/H/dates/d1").answers.host, "x");
+    await s.press(HOST, "a:t", ["d1"], { components: r.data.components });
+    assert.equal(s.db.data.get("spaces/H/dates/d1").answers.host, "t");
     assert.equal(s.db.data.has("spaces/H/members/d_111"), false);
   });
 
-  await test("パネルの集計と「だれが何？」。名簿から外した人は数えない。○が多い日に★", async () => {
+  await test("パネル: 候補日はスコア順の上位5日（なし＝×扱いが少ない順→△が少ない順→日付）。だれが何？", async () => {
     const s = setup();
     await s.link();
     for (const u of [ALICE, BOB]) {
@@ -233,14 +233,33 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     }
     let r = await s.press(ALICE, "p:ref");
     assert.equal(r.type, 7);
-    assert.match(r.data.content, /★ \*\*12\/21\(月\)\*\*　○2 △0 ×0/);
+    assert.match(r.data.content, /\*\*候補日\*\*（スコア順・上位2日）/);
+    assert.match(r.data.content, /1位　\*\*12\/21\(月\)\*\*　○2 △0 なし1\n2位　\*\*12\/20\(日\)\*\*　○0 △0 なし3　梅田/);
     assert.match(r.data.content, /回答した人：2人/);
+    // 「カレンダーで開く」は1行目に1つだけ（目立たせる）
+    assert.deepEqual(r.data.components[0].components.map((b) => [b.custom_id, b.style]), [["p:act", 1]]);
     r = await s.press(BOB, "p:who");
     assert.equal(r.data.flags, 64);
-    assert.match(r.data.content, /○ ありす、bob/);
+    assert.match(r.data.content, /12\/21\(月\)\*\*　○ ありす、bob　なし ホスト/);
     s.db.data.delete("spaces/H/members/d_333");
     r = await s.press(ALICE, "p:ref");
-    assert.match(r.data.content, /○1 △0 ×0/);
+    assert.match(r.data.content, /○1 △0 なし1/);
+  });
+
+  await test("スコア: ○が少なくても、なし（×扱い）が少ない日が上。同じなら△が少ない日が上。以前の × は なし 扱い", async () => {
+    const s = setup();
+    await s.link();
+    s.db.data.set("spaces/H/members/d_222", { name: "ありす", order: 1 });
+    s.db.data.set("spaces/H/members/d_333", { name: "bob", order: 2 });
+    // 名簿は3人（ホスト・ありす・bob）
+    s.db.data.get("spaces/H/dates/d1").answers = { d_222: "t", d_333: "t", host: "t" };      // なし0 △3
+    s.db.data.get("spaces/H/dates/d2").answers = { d_222: "o", d_333: "o", host: "x" };      // なし1（× は なし扱い）
+    s.db.data.set("spaces/H/dates/d3", { date: "2026-12-22", answers: { d_222: "o", d_333: "t", host: "o" } }); // なし0 △1
+    for (let i = 4; i <= 8; i++) s.db.data.set(`spaces/H/dates/d${i}`, { date: `2026-12-${20 + i}`, answers: {} });
+    const r = await s.press(ALICE, "p:ref");
+    const order = [...r.data.content.matchAll(/(\d)位　\*\*([\d/]+)/g)].map((m) => m[2]);
+    assert.deepEqual(order, ["12/22", "12/20", "12/21", "12/24", "12/25"]);
+    assert.match(r.data.content, /ほか 3日/);
   });
 
   await test("名前に記号があっても Discord の装飾にならない", async () => {
@@ -308,12 +327,13 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     await s.link();
     for (let i = 0; i < 30; i++) s.db.data.set(`spaces/H/dates/z${i}`, { date: `2027-01-${String(i + 1).padStart(2, "0")}`, answers: {} });
     const r = await s.press(ALICE, "p:ans");
-    for (const rw of r.data.components.slice(0, 3)) {
+    assert.deepEqual(r.data.components.slice(0, 2).map((rw) => rw.components[0].custom_id), ["a:o", "a:t"]);
+    for (const rw of r.data.components.slice(0, 2)) {
       assert.equal(rw.components[0].options.length, 25);
       assert.equal(rw.components[0].max_values, 25);
     }
     const p = await s.press(ALICE, "p:ref");
-    assert.match(p.data.content, /ほか 7日/);
+    assert.match(p.data.content, /ほか 27日/);
     assert.ok(p.data.content.length <= 2000);
   });
 

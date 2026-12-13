@@ -12,7 +12,8 @@ const EPHEMERAL = 64;              // 押した本人にだけ見えるメッセ
 const MIN = 60 * 1000;
 const CODE_TTL = 30 * MIN;         // 連携コードの有効期限
 const MAX_OPTS = 25;               // 選択メニューの選択肢は25個まで（Discord の決まり）
-const MARK = { o: "○", t: "△", x: "×" };
+const MARK = { o: "○", t: "△" };   // 印は ○ と △ だけ。付けていない日（以前の × も）は「なし」＝×扱い
+const TOP_N = 5;                       // パネルに出す候補日の数（スコアの上位）
 const WEEK = ["日", "月", "火", "水", "木", "金", "土"];
 
 // 登録するスラッシュコマンド（日本語の画面では /日程・/メモ・/連携 と表示される）
@@ -145,35 +146,42 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
     return [...dates].filter(([, d]) => typeof d.date === "string" && d.date >= today)
       .sort((a, b) => (a[1].date < b[1].date ? -1 : a[1].date > b[1].date ? 1 : 0));
   }
+  // ○・△の人数と、なし（×扱い）＝名簿の人数から○と△を引いた数
   function counts(d, members) {
-    const c = { o: 0, t: 0, x: 0 };
-    for (const [mid, v] of Object.entries(d.answers || {})) if (members.has(mid) && c[v] !== undefined) c[v]++;
+    const c = { o: 0, t: 0, n: 0 };
+    for (const [mid, v] of Object.entries(d.answers || {})) if (members.has(mid) && (v === "o" || v === "t")) c[v]++;
+    c.n = Math.max(0, members.size - c.o - c.t);
     return c;
   }
-  const countText = (c) => `○${c.o} △${c.t} ×${c.x}`;
+  const countText = (c) => `○${c.o} △${c.t} なし${c.n}`;
+  // スコア順：なし（×扱い）が少ない順 → △が少ない順 → 日付の早い順
+  function byScore(list, members) {
+    return list.map(([id, d]) => ({ id, d, c: counts(d, members) }))
+      .sort((A, B) => (A.c.n - B.c.n) || (A.c.t - B.c.t) || (A.d.date < B.d.date ? -1 : A.d.date > B.d.date ? 1 : 0));
+  }
 
   // ---------- 日程調整のパネル（チャンネルのみんなに見える） ----------
+  // 候補日はスコアの上位5日だけ。○△を付けるのは「📅 カレンダーで開く」がおすすめ
   function panel(c, data, note = "") {
     const list = upcoming(data.dates);
     const lines = [`📅 **日程調整**（${esc(c.space.name || "共有スペース")}）`];
     if (!list.length) lines.push("", "候補日はまだありません。");
     else {
-      const cs = list.map(([, d]) => counts(d, data.members));
-      const best = cs.reduce((b, x) => (x.o > b.o || (x.o === b.o && x.t > b.t) ? x : b), { o: 0, t: -1 });
-      lines.push("");
-      list.slice(0, MAX_OPTS).forEach(([, d], i) => {
-        const star = best.o > 0 && cs[i].o === best.o && cs[i].t === best.t ? "★ " : "";
-        lines.push(`${star}**${dayLabel(d.date)}**　${countText(cs[i])}${d.note ? `　${esc(cut(d.note, 40))}` : ""}`);
+      const ranked = byScore(list, data.members);
+      lines.push("", `**候補日**（スコア順・上位${Math.min(TOP_N, ranked.length)}日）`);
+      ranked.slice(0, TOP_N).forEach(({ d, c: cnt }, i) => {
+        lines.push(`${i + 1}位　**${dayLabel(d.date)}**　${countText(cnt)}${d.note ? `　${esc(cut(d.note, 40))}` : ""}`);
       });
-      if (list.length > MAX_OPTS) lines.push(`ほか ${list.length - MAX_OPTS}日（先の日はアプリで確認できます）`);
+      if (ranked.length > TOP_N) lines.push(`ほか ${ranked.length - TOP_N}日（カレンダーで見られます）`);
+      lines.push("", "👇 ○△ は「📅 カレンダーで開く」から付けてください（付けていない日は × 扱い）");
     }
     const answered = new Set();
-    for (const [, d] of list) for (const mid of Object.keys(d.answers || {})) if (data.members.has(mid)) answered.add(mid);
+    for (const [, d] of list) for (const [mid, v] of Object.entries(d.answers || {})) if (data.members.has(mid) && (v === "o" || v === "t")) answered.add(mid);
     lines.push("", `回答した人：${answered.size}人　（最終更新 <t:${Math.floor(now() / 1000)}:t>）`);
     if (note) lines.push(note);
     return msg(lines.join("\n"), [
-      row(button("p:act", "📅 カレンダーで開く", 1), button("p:ans", "○△×を付ける", 2, !list.length), button("p:who", "だれが何？")),
-      row(button("p:memo", "📝 メモ"), button("p:ref", "🔄 最新にする"))
+      row(button("p:act", "📅 カレンダーで開く", 1)),
+      row(button("p:ans", "○△を付ける", 2, !list.length), button("p:who", "だれが何？"), button("p:memo", "📝 メモ"), button("p:ref", "🔄 最新にする"))
     ]);
   }
 
@@ -184,10 +192,13 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
     const nameOf = (mid) => esc((data.members.get(mid) || {}).name || "");
     const lines = ["👥 **だれが何を付けたか**"];
     for (const [, d] of list.slice(0, MAX_OPTS)) {
-      const by = { o: [], t: [], x: [] };
-      for (const [mid, v] of Object.entries(d.answers || {})) if (data.members.has(mid) && by[v]) by[v].push(nameOf(mid));
-      const parts = ["o", "t", "x"].filter((k) => by[k].length).map((k) => `${MARK[k]} ${by[k].join("、")}`);
-      lines.push(`**${dayLabel(d.date)}**　${parts.length ? parts.join("　") : "まだだれも付けていません"}`);
+      const by = { o: [], t: [], n: [] };
+      for (const [mid] of data.members) {
+        const v = (d.answers || {})[mid];
+        by[v === "o" || v === "t" ? v : "n"].push(nameOf(mid));
+      }
+      const parts = [["o", "○"], ["t", "△"], ["n", "なし"]].filter(([k]) => by[k].length).map(([k, label]) => `${label} ${by[k].join("、")}`);
+      lines.push(`**${dayLabel(d.date)}**　${parts.join("　")}`);
     }
     return msg(lines.join("\n"), [], true);
   }
@@ -200,9 +211,9 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
     const mine = (d) => (d.answers || {})[c.me];
     const lines = [`🗓 **${esc(name)}さんの回答**`, ""];
     for (const [, d] of list) {
-      lines.push(`**${dayLabel(d.date)}**　あなた：${MARK[mine(d)] || "－"}　（みんな ${countText(counts(d, data.members))}）`);
+      lines.push(`**${dayLabel(d.date)}**　あなた：${MARK[mine(d)] || "なし"}　（みんな ${countText(counts(d, data.members))}）`);
     }
-    lines.push("", "下のメニューで ○・△・× の日を選んでください。チェックを外すと、その印が消えます。");
+    lines.push("", "下のメニューで ○・△ の日を選んでください。選ばなかった日は「なし」（× 扱い）になります。");
     if (note) lines.push(note);
     const select = (k, placeholder) => row({
       type: 3, custom_id: `a:${k}`, placeholder, min_values: 0, max_values: list.length,
@@ -215,8 +226,7 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
     return msg(lines.join("\n"), [
       select("o", "○（行ける）の日を選ぶ"),
       select("t", "△（たぶん）の日を選ぶ"),
-      select("x", "×（行けない）の日を選ぶ"),
-      row(button("a:ref", "🔄 最新にする"), button("p:memo", "📝 メモ"))
+      row(button("p:act", "📅 カレンダーで開く", 1), button("a:ref", "🔄 最新にする"), button("p:memo", "📝 メモ"))
     ], true);
   }
 
@@ -354,7 +364,7 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
       await ensureMember(c);
       if (cid === "p:ans") return reply(answerPanel(c, await load(c, ["dates", "members"])));
       if (cid === "a:ref") return update(answerPanel(c, await load(c, ["dates", "members"])));
-      if (/^a:[otx]$/.test(cid)) {
+      if (/^a:[ot]$/.test(cid)) {
         const mark = cid[2];
         const shown = shownOptions(it.message && it.message.components, cid);
         const { data, n } = await setMarks(c, mark, it.data.values, shown);
