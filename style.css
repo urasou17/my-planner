@@ -18,6 +18,8 @@
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+/* ダブルタップで拡大しない（二本指の拡大はできる）。なぞる操作の日程調整カレンダー（.pollcal）は none のまま */
+* { touch-action: manipulation; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); }
 body {
   font: 16px/1.5 "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
