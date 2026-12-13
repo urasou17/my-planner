@@ -1,6 +1,5 @@
 // my-planner の通知を送るサーバー側プログラム（Firebase Cloud Functions）
 // 中身の処理は lib.js。ここでは Firebase の各サービスとつなぐだけ。
-console.log("my-planner functions: 読み込み開始");
 
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
@@ -18,7 +17,6 @@ const REGION = "asia-northeast1"; // 東京（Firestore と同じ場所）
 setGlobalOptions({ region: REGION, memory: "256MiB", maxInstances: 2 });
 
 initializeApp();
-console.log("my-planner functions: 読み込み完了");
 
 let core;
 function getCore() {
@@ -73,9 +71,8 @@ exports.onEventWritten = onItemWritten("events");
 exports.onMemoWritten = onItemWritten("memos");
 
 // Discord のチャット上のボタン・コマンドを受け取る（Discord の「Interactions Endpoint URL」に、この関数のURLを入れる）
-// 東京（asia-northeast1）で新しい関数が起動できない状態が続いたため、大阪（asia-northeast2）に置く。データベースは東京のまま
 let discord;
-exports.discord = onRequest({ region: "asia-northeast2", invoker: "public", maxInstances: 3, memory: "512MiB", timeoutSeconds: 30 }, async (req, res) => {
+exports.discord = onRequest({ invoker: "public", maxInstances: 3, timeoutSeconds: 30 }, async (req, res) => {
   if (req.method !== "POST") { res.status(405).send("POST only"); return; }
   const ok = verifySignature(DISCORD.PUBLIC_KEY, req.get("X-Signature-Ed25519"), req.get("X-Signature-Timestamp"), req.rawBody);
   if (!ok) { res.status(401).send("invalid request signature"); return; }
