@@ -50,3 +50,20 @@
 8. **使う**: チャンネルで `/日程`（日程調整のパネル）、`/メモ`（共有メモ）
 
 - 「Installation」の「Public Bot」はオフにしておくと、ほかの人が勝手にサーバーへ追加できなくなります（追加されても、連携していないサーバーでは何もできません）
+
+## Discord の中でカレンダーを開く（アクティビティ）の設定（最初に1回だけ）
+「/日程」のパネルの「📅 カレンダーで開く」から、アプリと同じカレンダー（タップ・なぞって○△×）とメモを Discord の中で使えます。
+
+1. **アクティビティを有効にする**: Developer Portal → 自分のアプリ → 左の「Activities」→「Settings」→「Enable Activities」をオン
+2. **URL Mappings（中継の行き先）を2つ登録する**: 「Activities」→「URL Mappings」
+   - ROOT MAPPING（PREFIX `/`）の TARGET: `urasou17.github.io/my-planner/activity`
+   - 「Add Another URL Mapping」→ PREFIX `/api`、TARGET: `asia-northeast1-my-planner-808b1.cloudfunctions.net/discord`
+   - 「Save Changes」
+3. **OAuth2 の設定**: 左の「OAuth2」
+   - 「Redirects」に `https://127.0.0.1` を追加して「Save Changes」（形だけ必要）
+   - 「Client Secret」の「Reset Secret」→ 表示された値をコピー（秘密の値。チャットやファイルには貼らない）
+4. **クライアントシークレットをサーバーに登録する**（コマンドプロンプト）:
+   `firebase functions:secrets:set DISCORD_CLIENT_SECRET` → 「Enter a value」と出たら貼り付けて Enter（画面には表示されない）
+5. **サーバー側を反映する**: `cd functions` → `npm install` → `cd ..` → `firebase deploy --only functions:discord`
+6. **使う**: チャンネルで `/日程` を出し直し →「📅 カレンダーで開く」。最初だけ Discord の「承認」画面が出るので「承認」
+

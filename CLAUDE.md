@@ -32,6 +32,12 @@
   - Discord: `functions/discord.js`（Cloud Functions の `discord`。Discord の Interactions Endpoint）。コマンドは /日程（みんなに見えるパネル：集計・★・○△×を付ける／だれが何？／メモ／最新にする）、/メモ（本人だけに見えるメモ一覧。書く・編集・削除はモーダル）、/連携（ホスト用）。ボットのトークンはサーバーに置かない（コマンド登録の1回だけ、持ち主のPCで `node discord-setup.js` に貼る）
   - Discord で初めて操作した人は、表示名（サーバーのニックネーム優先）で名簿に自動追加（`members/d_DiscordのID`）。名前はホストがあとで変えられ、上書きしない。/連携 を実行した人はホスト（`members/host`）として扱う
   - 連携: メンバー画面で連携コード（8文字・30分有効）を作り、Discord で `/連携 コード:…`。サーバーが `discordGuilds/{サーバーID}` と `spaces` の `discordGuild` を両方確かめる。解除はアプリから
+  - Discord の中で開く画面（アクティビティ）: `activity/`（GitHub Pages で配信し、Discord の中継 discordsays.com を通して表示）。アプリと同じカレンダー（「○△×を変更する」→タップ・なぞる）・○の多い順・共有メモ。パネルの「📅 カレンダーで開く」（返事の type 12）か、Discord のアプリ起動メニューから開く
+    - 通信はすべて `discord` 関数を通す（URL Mapping: `/` → `urasou17.github.io/my-planner/activity`、`/api` → `asia-northeast1-my-planner-808b1.cloudfunctions.net/discord`。画面からは `/.proxy/api/…` を先に試し、だめなら `/api/…`）。中身は `functions/activity.js`（/token・/state・/marks・/memo-save・/memo-delete）
+    - ログイン: Discord の authorize（scope: identify, guilds.members.read）の code をサーバーでクライアントシークレット（Firebase のシークレット `DISCORD_CLIENT_SECRET`）と交換し、そのサーバーのメンバーか・連携済みかを確かめて、署名付きの通行証（12時間）を渡す。以後は通行証の人の ○△× と、その人のメモ（ホストは全部）だけ変えられる
+    - `activity/discord-sdk.js` は `@discord/embedded-app-sdk` を1つのファイルにまとめたもの（MIT）。手で書き換えない。版を上げるときは作業用フォルダで npm install と esbuild でまとめ直す
+    - `activity/index.html` の `activity.css?v=…`・`activity.js?v=…`（と activity.js の中の `discord-sdk.js?v=…`）も、変えたら版番号を上げる
+    - `discord-setup.js` はコマンドをまとめて上書きするとき、アクティビティの起動コマンド（type 4）を残す
   - Discord の○△×は「○の日／△の日／×の日」の3つの選択メニュー（今の印が選ばれた状態で出る。外すと消える。25日まで）。チャンネルのパネルは「🔄 最新にする」で更新
   - 日程調整: 候補日はホストだけ追加・編集・削除。追加はカレンダーで複数の日をまとめて選ぶ（タップ・なぞる、月をまたいでOK）、編集は1日ずつ。○△×は各自が自分の分だけ。うっかり変わらないよう「○△×を変更する」を押している間だけ変えられる（「変更を終える」か画面を離れると元に戻る）。表示は「カレンダー」（初期。候補日をタップで ○→△→×→空、指でなぞると同じ印をまとめて付ける。指を離したときに保存）と「○の多い順」（同じなら△、過ぎた日は下）
   - 共有メモ: だれでも追加。編集・削除は書いた人とホスト
@@ -64,7 +70,8 @@
   - 候補日の追加: カレンダーで複数選んでまとめて追加。既にある日・過ぎた日は選べない
   - ライト／ダーク、スマホ縦・横、PC で表示が崩れない
   - 共有スペース: ホスト（候補日・○△×・メモ・名簿の名前変更／外す・Discord連携コード・連携解除）。ルール未反映のときに案内が出る
-  - Discord 側は `cd functions && npm test`（偽のデータベースで、署名・/連携・○△×・メモ・名簿の自動追加を試す）。本物の Discord での確認は持ち主にお願いする
+  - Discord 側は `cd functions && npm test`（偽のデータベースで、署名・/連携・○△×・メモ・名簿の自動追加、アクティビティの通行証・○△×・メモを試す）。本物の Discord での確認は持ち主にお願いする
+  - Discord の中の画面（activity/）: 偽の Discord SDK に差し替え、本物の `functions/activity.js` を偽のデータベースで動かして、スマホ（タッチでなぞる）・PC（マウス）・明暗で操作を確かめる
 - 通知のサーバー側のテスト: `cd functions && npm install && npm test`（偽のデータベースで試す）
 - 本当の同期・本当の通知の確認は持ち主にお願いする（スマホとPCで同じアカウントでログインして、片方の変更がもう片方に出るか／iPhoneに通知が届くか）。
 
@@ -75,7 +82,8 @@
 - `firestore.rules` … Firestore のアクセス制限
 - `firestore.indexes.json` … 通知の検索に使う索引
 - `firebase-messaging-sw.js` … 通知を受け取る Service Worker
-- `functions/` … サーバー側プログラム（`index.js` はつなぐだけ。通知の中身は `lib.js`、Discord は `discord.js`、Discord の公開値は `discord-config.js`、コマンド登録は `discord-setup.js`、テストは `test/`）
+- `activity/` … Discord の中で開く日程調整の画面（`index.html`, `activity.js`, `activity.css`, まとめた部品 `discord-sdk.js`）
+- `functions/` … サーバー側プログラム（`index.js` はつなぐだけ。通知の中身は `lib.js`、Discord は `discord.js`、Discord の中の画面の受け口は `activity.js`、Discord の公開値は `discord-config.js`、コマンド登録は `discord-setup.js`、テストは `test/`）
 - `firebase.json`, `.firebaserc` … `firebase deploy` 用の設定
 - `manifest.webmanifest`, `icons/` … スマホのホーム画面に追加したときの名前とアイコン
 
@@ -116,7 +124,7 @@
 ## ルール
 - Firebase SDK は CDN（`https://www.gstatic.com/firebasejs/13.4.0/...`）から読み込む。バージョンを上げるときは3ファイルとも同じ番号にそろえる。
 - `firebaseConfig` の値は書き換えない（公開して問題ない値。安全性は Firestore のルールで守る）。
-- アプリ本体は npm やビルドツールを使わない構成を保つ（npm を使うのは `functions/` だけ）。必要になったら先に相談する。
+- アプリ本体は npm やビルドツールを使わない構成を保つ（npm を使うのは `functions/` だけ）。必要になったら先に相談する。例外: `activity/discord-sdk.js` は持ち主の了承（「やってみよう」）のうえで、npm の部品をまとめたファイルを置いている（配信にビルドは不要）。
 - 通知用の公開鍵 `VAPID_KEY`（app.js）は公開して問題ない値。
 - 入力された文字は必ず `textContent` で表示する（`innerHTML` を使わない）。
 - 画面の文言はすべて日本語。日付は「12/15(月)」の形で表示する。

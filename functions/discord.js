@@ -7,7 +7,7 @@
 const crypto = require("node:crypto");
 
 const TYPE = { PING: 1, COMMAND: 2, COMPONENT: 3, MODAL: 5 };
-const RES = { PONG: 1, MESSAGE: 4, UPDATE: 7, MODAL: 9 };
+const RES = { PONG: 1, MESSAGE: 4, UPDATE: 7, MODAL: 9, LAUNCH_ACTIVITY: 12 };
 const EPHEMERAL = 64;              // 押した本人にだけ見えるメッセージ
 const MIN = 60 * 1000;
 const CODE_TTL = 30 * MIN;         // 連携コードの有効期限
@@ -171,12 +171,10 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
     for (const [, d] of list) for (const mid of Object.keys(d.answers || {})) if (data.members.has(mid)) answered.add(mid);
     lines.push("", `回答した人：${answered.size}人　（最終更新 <t:${Math.floor(now() / 1000)}:t>）`);
     if (note) lines.push(note);
-    return msg(lines.join("\n"), [row(
-      button("p:ans", "○△×を付ける", 1, !list.length),
-      button("p:who", "だれが何？"),
-      button("p:memo", "📝 メモ"),
-      button("p:ref", "🔄 最新にする")
-    )]);
+    return msg(lines.join("\n"), [
+      row(button("p:act", "📅 カレンダーで開く", 1), button("p:ans", "○△×を付ける", 2, !list.length), button("p:who", "だれが何？")),
+      row(button("p:memo", "📝 メモ"), button("p:ref", "🔄 最新にする"))
+    ]);
   }
 
   // だれが何を付けたか（押した本人にだけ見える）
@@ -350,6 +348,7 @@ function createDiscord({ db, FieldValue, now = () => Date.now() }) {
 
     const cid = String((it.data && it.data.custom_id) || "");
     if (it.type === TYPE.COMPONENT) {
+      if (cid === "p:act") return { type: RES.LAUNCH_ACTIVITY }; // Discord の中でカレンダーの画面を開く
       if (cid === "p:ref") return update(panel(c, await load(c, ["dates", "members"])));
       if (cid === "p:who") return reply(whoList(c, await load(c, ["dates", "members"])));
       await ensureMember(c);

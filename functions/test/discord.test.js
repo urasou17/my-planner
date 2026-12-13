@@ -168,7 +168,9 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     assert.match(r.data.content, /12\/21\(月\)/);
     assert.doesNotMatch(r.data.content, /12\/1\(/);
     assert.deepEqual(r.data.allowed_mentions, { parse: [] });
-    assert.deepEqual(r.data.components[0].components.map((b) => b.custom_id), ["p:ans", "p:who", "p:memo", "p:ref"]);
+    assert.deepEqual(r.data.components.flatMap((rw) => rw.components.map((b) => b.custom_id)), ["p:act", "p:ans", "p:who", "p:memo", "p:ref"]);
+    // 「カレンダーで開く」は Discord の中の画面（アクティビティ）を開く返事
+    assert.deepEqual(await s.press(ALICE, "p:act"), { type: 12 });
   });
 
   await test("○△×: 初めて押した人は表示名（ニックネーム優先）で名簿に入り、選んだ日に印が付く", async () => {

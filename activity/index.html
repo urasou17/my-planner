@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>日程調整</title>
+  <link rel="stylesheet" href="activity.css?v=20261213-3">
+</head>
+<body>
+  <!-- Discord の中で開く画面（アクティビティ）。中身は activity.js が作る -->
+  <header class="top">
+    <h1 id="title">日程調整</h1>
+    <span id="meName" class="mename"></span>
+  </header>
+  <nav class="tabs" id="tabs" hidden>
+    <button type="button" id="tabDates" aria-pressed="true">日程調整</button>
+    <button type="button" id="tabMemos" aria-pressed="false">メモ</button>
+  </nav>
+  <main id="main">
+    <p class="msg" id="status">Discord につないでいます…</p>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="activity.js?v=20261213-3"></script>
+</body>
+</html>

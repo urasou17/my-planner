@@ -14,11 +14,17 @@ rl.question("ボットのトークンを貼り付けて Enter を押してくだ
   rl.close();
   const token = answer.trim();
   if (!token) { console.error("トークンが空です。"); process.exit(1); }
-  const r = await fetch(`https://discord.com/api/v10/applications/${APP_ID}/commands`, {
-    method: "PUT",
-    headers: { Authorization: `Bot ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(COMMANDS)
-  });
+  const url = `https://discord.com/api/v10/applications/${APP_ID}/commands`;
+  const headers = { Authorization: `Bot ${token}`, "Content-Type": "application/json" };
+  // アクティビティを有効にすると Discord が作る「起動」コマンド（type 4）は、まとめて上書きするときにも残す必要がある
+  const cur = await fetch(url, { headers });
+  if (!cur.ok) {
+    console.error(`今のコマンドを読めませんでした（${cur.status}）: ${await cur.text()}`);
+    process.exit(1);
+  }
+  const keep = (await cur.json()).filter((c) => c.type === 4)
+    .map(({ id, name, type, description, handler, integration_types, contexts }) => ({ id, name, type, description, handler, integration_types, contexts }));
+  const r = await fetch(url, { method: "PUT", headers, body: JSON.stringify([...COMMANDS, ...keep]) });
   if (!r.ok) {
     console.error(`登録できませんでした（${r.status}）: ${await r.text()}`);
     process.exit(1);
