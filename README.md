@@ -42,7 +42,7 @@
 2. **公開してよい値を2つ控える**: 「General Information」の **Application ID** と **Public Key**（どちらも秘密ではない）→ `functions/discord-config.js` に入れて公開する（Claude に伝えれば入れてくれる）
 3. **サーバー側を反映する**: `firebase deploy --only firestore,functions`
 4. **Discord に受け取り先を登録する**: 「General Information」の **Interactions Endpoint URL** に
-   `https://asia-northeast1-my-planner-808b1.cloudfunctions.net/discord` を入れて「Save Changes」（Discord が自動で確認し、保存できれば成功）
+   `https://asia-northeast2-my-planner-808b1.cloudfunctions.net/discord` を入れて「Save Changes」（Discord が自動で確認し、保存できれば成功）
 5. **コマンドを登録する**: 「Bot」→「Reset Token」で表示されたトークンをコピー → コマンドプロンプトで
    `cd functions` → `node discord-setup.js` → トークンを貼り付けて Enter（トークンは保存されない。チャットやファイルには貼らない）
 6. **サーバーにアプリを追加する**: 5 の最後に出る URL を開き、使いたいサーバーを選んで「認証」
