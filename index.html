@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261215-2">
+<link rel="stylesheet" href="style.css?v=20261215-3">
 </head>
 <body>
 
@@ -171,6 +171,8 @@
     <h2 id="itemHead">追加</h2>
     <label for="itemTitle" id="itemTitleLabel">タイトル</label>
     <input id="itemTitle" type="text" maxlength="100" required autocomplete="off">
+    <textarea id="itemBulk" rows="5" maxlength="5000" aria-label="まとめて追加するタスク（1行に1つ）" placeholder="1行に1つずつ書きます&#10;例：レポート提出&#10;資料を印刷" hidden></textarea>
+    <label class="check" id="bulkLabel" hidden><input id="itemBulkOn" type="checkbox"> まとめて追加（1行に1つ・50件まで）</label>
     <label for="itemDate" id="itemDateLabel">日付</label>
     <input id="itemDate" type="date">
     <div id="dueTimeBox">
@@ -240,6 +242,8 @@
     <div id="subtaskBox">
       <label for="itemSubs">小さなチェックリスト（1行に1つ・なくてもOK）</label>
       <textarea id="itemSubs" rows="3" maxlength="2000" placeholder="例：資料を集める&#10;下書きを書く"></textarea>
+      <label for="itemNote">メモ（なくてもOK）</label>
+      <textarea id="itemNote" rows="3" maxlength="1000" placeholder="例：提出先・条件・参考URL など"></textarea>
     </div>
     <div id="notifyBox">
       <label class="check"><input id="itemNotify" type="checkbox" checked> 通知する</label>
@@ -337,6 +341,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261215-2"></script>
+<script type="module" src="app.js?v=20261215-3"></script>
 </body>
 </html>
