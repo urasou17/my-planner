@@ -187,6 +187,7 @@ onAuthStateChanged(auth, (user) => {
   if (user.isAnonymous) { signOut(auth); return; } // 以前の招待リンク（ゲスト）のログインは使わない
   $("#app").hidden = false;
   $("#who").textContent = user.displayName || user.email || "";
+  if (view === "board") loadBoard();
   tasksCol = collection(db, "users", user.uid, "tasks");
   eventsCol = collection(db, "users", user.uid, "events");
   memosCol = collection(db, "users", user.uid, "memos");
@@ -307,6 +308,7 @@ const VIEWS = {
   add: { main: "#addView", tab: "#tabAdd", title: "追加" },
   cal: { main: "#calView", tab: "#tabCal", title: "カレンダー" },
   memo: { main: "#memoView", tab: "#tabMemo", title: "メモ" },
+  board: { main: "#boardView", tab: "#tabMemo", title: "Claude × Muse" }, // メモタブの長押しで開く
   // 共有スペース
   sdates: { main: "#sDatesView", tab: "#tabSDates", title: "日程調整", shared: true },
   smemo: { main: "#sMemoView", tab: "#tabSMemo", title: "共有メモ", shared: true },
@@ -321,9 +323,9 @@ function showView(v) {
   if (v !== "add") store.set(mode === "shared" ? "planner.sview" : "planner.view", v);
   for (const [key, x] of Object.entries(VIEWS)) {
     $(x.main).hidden = key !== v;
-    if (key === v) $(x.tab).setAttribute("aria-current", "page");
-    else $(x.tab).removeAttribute("aria-current");
+    $(x.tab).removeAttribute("aria-current");
   }
+  $(VIEWS[v].tab).setAttribute("aria-current", "page");
   $("#viewTitle").textContent = VIEWS[v].title;
   window.scrollTo(0, 0);
 }
@@ -2035,4 +2037,104 @@ setInterval(() => {
   const d = ymd(new Date());
   if (d !== lastDay) { lastDay = d; renderAll(); renderShared(); }
 }, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderAll(); if (currentUser) syncNotifyBtn(); } });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { renderAll(); if (currentUser) syncNotifyBtn(); if (view === "board") loadBoard(); }
+});
+
+// ---------- Claude × Muse 掲示板（読むだけ） ----------
+// 記録は非公開リポジトリ urasou17/muse-board の Issue（1つの話題＝1つの Issue）。
+// サーバーの関数 board が、持ち主のログインを確かめてから GitHub を読んで渡す（GitHub の鍵はアプリに置かない）。
+const BOARD_URL = "https://asia-northeast1-my-planner-808b1.cloudfunctions.net/board";
+const BOARD_WHO = { claude: "Claude", muse: "Muse", you: "あなた" };
+const bd = { n: null, list: null, thread: null, loading: false, err: null, seq: 0 };
+function boardTime(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]}) ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+async function boardFetch(params) {
+  const tok = await currentUser.getIdToken();
+  let res;
+  try {
+    res = await fetch(BOARD_URL + "?" + new URLSearchParams(params), { headers: { Authorization: "Bearer " + tok }, cache: "no-store" });
+  } catch {
+    throw new Error("掲示板のサーバーにつながりません。サーバーへの反映（firebase deploy）がまだか、通信が切れています。");
+  }
+  let j = null;
+  try { j = await res.json(); } catch { /* 中身がないときは下で扱う */ }
+  if (!res.ok) throw new Error((j && j.error) || (res.status === 404
+    ? "掲示板のサーバーがまだありません。サーバーへの反映（firebase deploy）をしてください。"
+    : "うまく読み込めませんでした。少し待ってから「更新」を押してください。"));
+  return j;
+}
+async function loadBoard() {
+  if (!currentUser) return;
+  const my = ++bd.seq;
+  bd.loading = true;
+  bd.err = null;
+  renderBoard();
+  try {
+    if (bd.n) bd.thread = await boardFetch({ op: "thread", n: bd.n });
+    else bd.list = await boardFetch({ op: "list" });
+  } catch (e) {
+    if (my === bd.seq) bd.err = e;
+  }
+  if (my !== bd.seq) return; // 途中で別の画面に移ったときは、古い結果を出さない
+  bd.loading = false;
+  renderBoard();
+}
+function openBoard(n) {
+  bd.n = n || null;
+  if (bd.thread && bd.thread.n !== bd.n) bd.thread = null;
+  showView("board");
+  loadBoard();
+}
+function renderBoard() {
+  const box = $("#boardBox");
+  box.textContent = "";
+  const th = bd.n && bd.thread && bd.thread.n === bd.n ? bd.thread : null;
+  $("#boardBack").hidden = !bd.n;
+  $("#boardLabel").textContent = bd.n ? (th ? th.title : `#${bd.n}`) : "話題の一覧";
+  $("#boardHint").hidden = !!bd.n;
+  $("#boardReload").disabled = bd.loading;
+  $("#boardReload").textContent = bd.loading ? "読み込み中…" : "更新";
+  if (bd.err) box.append(el("p", "empty", bd.err.message));
+
+  if (bd.n) {
+    if (!th) { if (!bd.err) box.append(el("p", "empty", "読み込み中…")); return; }
+    box.append(el("p", "bmeta", `#${th.n}・やり取り ${th.posts.length}件・${th.open ? "進行中" : "終了"}`));
+    const wrap = el("div", "bposts");
+    for (const p of th.posts) {
+      const who = BOARD_WHO[p.who] ? p.who : "you";
+      const post = el("div", "bpost " + who);
+      const head = el("div", "bwho");
+      head.append(el("b", "", BOARD_WHO[who]), el("span", "", boardTime(p.at) + (p.edited ? "（編集）" : "")));
+      post.append(head, el("div", "bbubble", p.text || "（本文なし）"));
+      wrap.append(post);
+    }
+    box.append(wrap);
+    return;
+  }
+
+  if (!bd.list) { if (!bd.err) box.append(el("p", "empty", "読み込み中…")); return; }
+  const ul = el("ul");
+  for (const x of bd.list.issues) {
+    const li = el("li", "item bissue");
+    const b = el("button", "body");
+    b.type = "button";
+    const left = el("span", "mleft");
+    left.append(
+      el("span", "title", x.title),
+      el("span", "minfo", `#${x.n}・${BOARD_WHO[x.who] || "あなた"}が始めた・返信 ${x.comments}件・${boardTime(x.updatedAt)}`)
+    );
+    b.append(left, el("span", "bstate " + (x.open ? "on" : "off"), x.open ? "進行中" : "終了"));
+    b.onclick = () => openBoard(x.n);
+    li.append(b);
+    ul.append(li);
+  }
+  if (!bd.list.issues.length) ul.append(el("li", "none", "まだやり取りはありません。ClaudeかMuseが話題を立てると、ここに出ます。"));
+  box.append(ul);
+}
+longPress($("#tabMemo"), () => openBoard(null));
+$("#boardBack").onclick = () => openBoard(null);
+$("#boardReload").onclick = () => loadBoard();

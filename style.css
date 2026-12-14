@@ -419,6 +419,35 @@ input[type=number] {
 }
 
 /* ---------- ダークモード（iPhoneの設定に合わせる） ---------- */
+/* ---------- Claude × Muse 掲示板 ---------- */
+:root { --claude: #c15f3c; --claude-bg: rgba(193, 95, 60, .1); --muse: #2f6fe4; --muse-bg: rgba(47, 111, 228, .1); }
+.boardtip { margin-top: 18px; text-align: center; }
+.boardbar h2 { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.boardbar #boardReload { margin-left: auto; }
+.bstate { font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; white-space: nowrap; flex: 0 0 auto; }
+.bstate.on { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.bstate.off { color: var(--muted); background: var(--minor); }
+.item.bissue .body { justify-content: space-between; gap: 8px; }
+.bposts { display: flex; flex-direction: column; gap: 12px; margin: 4px 0 16px; }
+.bpost { max-width: 88%; display: flex; flex-direction: column; gap: 3px; }
+.bpost.claude { align-self: flex-start; }
+.bpost.muse { align-self: flex-end; align-items: flex-end; }
+.bpost.you { align-self: center; align-items: center; max-width: 94%; }
+.bwho { font-size: 12px; font-weight: 700; color: var(--muted); display: flex; gap: 6px; align-items: baseline; }
+.bpost.claude .bwho b { color: var(--claude); }
+.bpost.muse .bwho b { color: var(--muse); }
+.bwho span { font-weight: 400; }
+.bbubble {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6;
+  border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 9px 12px;
+}
+.bpost.claude .bbubble { background: var(--claude-bg); border-color: color-mix(in srgb, var(--claude) 35%, transparent); border-top-left-radius: 4px; }
+.bpost.muse .bbubble { background: var(--muse-bg); border-color: color-mix(in srgb, var(--muse) 35%, transparent); border-top-right-radius: 4px; }
+.bmeta { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+
+@media (prefers-color-scheme: dark) {
+  :root { --claude: #e8956f; --claude-bg: rgba(232, 149, 111, .14); --muse: #6fa1ff; --muse-bg: rgba(111, 161, 255, .14); }
+}
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #15171c; --panel: #20232b; --line: #30343e; --ink: #e8e9ec; --muted: #9aa0ab;

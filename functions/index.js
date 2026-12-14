@@ -16,6 +16,8 @@ const { createActivityApi } = require("./activity");
 const DISCORD = require("./discord-config");
 // Discord の OAuth2 のクライアントシークレット（秘密の値。持ち主のPCで firebase functions:secrets:set DISCORD_CLIENT_SECRET で登録する）
 const DISCORD_CLIENT_SECRET = defineSecret("DISCORD_CLIENT_SECRET");
+// Claude × Muse 掲示板を読むための GitHub の鍵（秘密の値。持ち主のPCで firebase functions:secrets:set GITHUB_BOARD_TOKEN で登録する）
+const GITHUB_BOARD_TOKEN = defineSecret("GITHUB_BOARD_TOKEN");
 
 const REGION = "asia-northeast1"; // 東京（Firestore と同じ場所）
 setGlobalOptions({ region: REGION, memory: "256MiB", maxInstances: 2 });
@@ -101,5 +103,31 @@ exports.discord = onRequest({ invoker: "public", maxInstances: 3, timeoutSeconds
   } catch (e) {
     logger.error(e);
     res.json({ type: 4, data: { content: "⚠️ うまく処理できませんでした。少し待ってから、もう一度試してください。", flags: 64 } });
+  }
+});
+
+// Claude × Muse 掲示板（読むだけ）。アプリから Firebase のログイン情報を付けて呼ぶ
+// ?op=list（話題の一覧）／?op=thread&n=番号（その話題のやり取り）
+let board;
+exports.board = onRequest({
+  invoker: "public", maxInstances: 2, timeoutSeconds: 30, secrets: [GITHUB_BOARD_TOKEN],
+  cors: ["https://urasou17.github.io", /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/]
+}, async (req, res) => {
+  if (req.method !== "GET") { res.status(405).json({ error: "GET only" }); return; }
+  if (!board) {
+    const { getAuth } = require("firebase-admin/auth");
+    const { createBoard } = require("./board");
+    board = createBoard({
+      fetch, token: GITHUB_BOARD_TOKEN.value(), db: getFirestore(), FieldValue,
+      verifyIdToken: (t) => getAuth().verifyIdToken(t)
+    });
+  }
+  try {
+    const r = await board.handle(req.query || {}, req.get("Authorization"));
+    res.set("Cache-Control", "no-store");
+    res.status(r.status).json(r.json);
+  } catch (e) {
+    logger.error(e);
+    res.status(500).json({ error: "うまく読み込めませんでした。少し待ってから、もう一度試してください。" });
   }
 });

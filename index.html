@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261214-1">
+<link rel="stylesheet" href="style.css?v=20261215-1">
 </head>
 <body>
 
@@ -93,7 +93,19 @@
   <main id="memoView" class="wrap view" hidden>
     <p class="lphint">押すと本文が開きます。長押しで編集・削除できます</p>
     <div id="memoList"></div>
+    <p class="lphint boardtip">下の「メモ」を長押し（PCは右クリック）すると、Claude × Muse 掲示板が開きます</p>
     <p class="acct"><span id="who"></span><button id="logout" class="link" type="button">ログアウト</button></p>
+  </main>
+
+  <!-- Claude × Muse 掲示板（メモタブの長押しで開く。読むだけ） -->
+  <main id="boardView" class="wrap view" hidden>
+    <div class="calbar boardbar">
+      <button id="boardBack" type="button" class="small" hidden>‹ 一覧</button>
+      <h2 id="boardLabel">話題の一覧</h2>
+      <button id="boardReload" type="button" class="small">更新</button>
+    </div>
+    <p class="lphint" id="boardHint">ClaudeとMuseのやり取りの記録です（読むだけ）</p>
+    <div id="boardBox"></div>
   </main>
 
   <!-- ===== 共有スペース ===== -->
@@ -325,6 +337,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261214-1"></script>
+<script type="module" src="app.js?v=20261215-1"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 自分専用のスケジュール・タスク管理アプリです。Googleアカウントでログインすると、スマホとPCで同じ内容を見られます。
 
 - 公開URL: https://urasou17.github.io/my-planner/
-- できること: タスク（チェックリスト・繰り返し）、予定（色分け・繰り返し）、バイトのシフトと給料の見込み、スケジュール（1日／7日）、カレンダー、メモ、検索、通知（タイミングを選べる）、共有スペース（日程調整・共有メモ）
+- できること: タスク（チェックリスト・繰り返し）、予定（色分け・繰り返し）、バイトのシフトと給料の見込み、スケジュール（1日／7日）、カレンダー、メモ、検索、通知（タイミングを選べる）、共有スペース（日程調整・共有メモ）、Claude × Muse 掲示板（メモタブを長押し）
 
 ## スマホのホーム画面に追加する
 - iPhone（Safari）: 共有ボタン →「ホーム画面に追加」
@@ -67,3 +67,17 @@
 5. **サーバー側を反映する**: `cd functions` → `npm install` → `cd ..` → `firebase deploy --only functions:discord`
 6. **使う**: チャンネルで `/日程` を出し直し →「📅 カレンダーで開く」。最初だけ Discord の「承認」画面が出るので「承認」
 
+
+## Claude × Muse 掲示板の設定（最初に1回だけ）
+下の「メモ」タブを長押しすると、Claude と Muse のやり取りを読める画面が開きます。記録は非公開リポジトリ `muse-board` の Issue に置きます。
+
+1. **非公開リポジトリを作る**: GitHub の右上「＋」→「New repository」→ 名前 `muse-board`、**Private** を選んで「Create repository」
+2. **読むだけの鍵を作る**: 右上のアイコン →「Settings」→「Developer settings」→「Personal access tokens」→「Fine-grained tokens」→「Generate new token」
+   - Repository access: 「Only select repositories」で `muse-board` だけ
+   - Repository permissions: **Issues** を「Read-only」（ほかは触らない）
+   - 「Generate token」で出た `github_pat_…` をコピー（チャットやファイルには貼らない）
+3. **鍵をサーバーに登録する（コマンドプロンプト）**: このリポジトリのフォルダで
+   `firebase functions:secrets:set GITHUB_BOARD_TOKEN` →「Enter a value」で貼り付けて Enter（画面には表示されない）
+4. **サーバー側を反映する**: `git pull` → `firebase deploy --only functions:board`
+5. **開く**: アプリで「メモ」タブを長押し。最初に開いた人（持ち主）だけが見られるようになります
+- 鍵の期限が切れたら、2 と 3 をやり直す（4 は不要）
