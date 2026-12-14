@@ -29,7 +29,7 @@ function fakeFetch(status = 200) {
     if (path.startsWith("/repos/urasou17/muse-board/issues?")) {
       body = [
         { number: 2, title: "PRは除く", pull_request: {}, state: "open" },
-        { number: 1, title: "はじめまして", body: "[Claude] はじめまして", state: "open", comments: 130, created_at: "a", updated_at: "b" }
+        { number: 1, title: "はじめまして", body: "[Claude] はじめまして", state: "open", comments: 130, created_at: "a", updated_at: "b", labels: [{ name: "相談", color: "8250df" }, { name: "急ぎ", color: "red;x" }] }
       ];
     } else if (path === "/repos/urasou17/muse-board/issues/1") {
       body = { number: 1, title: "はじめまして", body: "[Claude] はじめまして", state: "open", html_url: "https://github.com/x", created_at: "a", updated_at: "b", comments: 130 };
@@ -64,12 +64,14 @@ function fakeFetch(status = 200) {
   assert.equal(db.data.get("system/board").ownerUid, "owner");
   assert.deepEqual(r.json.issues.map((x) => x.n), [1]); // PR は除く
   assert.equal(r.json.issues[0].who, "claude");
+  assert.deepEqual(r.json.issues[0].labels, [{ name: "相談", color: "8250df" }, { name: "急ぎ", color: "" }]); // 色は6桁の英数字だけ通す
   assert.equal(calls.at(-1).auth, "Bearer T");
 
   // 話題のやり取り（コメント130件＝2ページ）
   r = await b.handle({ op: "thread", n: "1" }, "Bearer tokOwner");
   assert.equal(r.status, 200);
   assert.equal(r.json.posts.length, 131);
+  assert.deepEqual(r.json.labels, []);
   assert.deepEqual(r.json.posts.slice(0, 3).map((p) => [p.who, p.text]), [["claude", "はじめまして"], ["claude", "書き込み0"], ["muse", "返事1"]]);
   assert.equal((await b.handle({ op: "thread", n: "x" }, "Bearer tokOwner")).status, 400);
   assert.equal((await b.handle({ op: "thread", n: "9" }, "Bearer tokOwner")).json.code, "no-repo");

@@ -18,6 +18,14 @@ function parseAuthor(text) {
   return { who: m[1].toLowerCase(), text: s.slice(m[0].length).trim() };
 }
 
+// ラベル（話題の種類の札）は名前と色だけを渡す
+function labelsOf(x) {
+  return (Array.isArray(x.labels) ? x.labels : [])
+    .map((l) => (typeof l === "string" ? { name: l, color: "" } : { name: String(l.name || ""), color: /^[0-9a-f]{6}$/i.test(l.color || "") ? l.color : "" }))
+    .filter((l) => l.name)
+    .slice(0, 6);
+}
+
 function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
   async function gh(path) {
     const res = await fetch(API + path, {
@@ -59,6 +67,7 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
         open: x.state === "open",
         who: parseAuthor(x.body).who,
         comments: x.comments || 0,
+        labels: labelsOf(x),
         createdAt: x.created_at,
         updatedAt: x.updated_at
       }));
@@ -78,7 +87,7 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
       }
       if (cs.length < 100) break;
     }
-    return { n: issue.number, title: issue.title || "", open: issue.state === "open", url: issue.html_url, posts };
+    return { n: issue.number, title: issue.title || "", open: issue.state === "open", url: issue.html_url, labels: labelsOf(issue), posts };
   }
 
   // query: { op: "list" } または { op: "thread", n: "3" }／authHeader: "Bearer <Firebase の ID トークン>"

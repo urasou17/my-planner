@@ -443,7 +443,20 @@ input[type=number] {
 }
 .bpost.claude .bbubble { background: var(--claude-bg); border-color: color-mix(in srgb, var(--claude) 35%, transparent); border-top-left-radius: 4px; }
 .bpost.muse .bbubble { background: var(--muse-bg); border-color: color-mix(in srgb, var(--muse) 35%, transparent); border-top-right-radius: 4px; }
-.bmeta { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.bmeta { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+.blabels { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 2px; }
+#boardBox > .blabels { margin: 0 0 12px; }
+.blabel {
+  --lc: var(--muted); font-size: 11px; font-weight: 700; line-height: 1.5; border-radius: 999px; padding: 0 8px;
+  color: color-mix(in srgb, var(--lc) 75%, var(--ink)); background: color-mix(in srgb, var(--lc) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lc) 40%, transparent);
+}
+.basks { font-size: 13px; font-weight: 700; color: var(--today); background: var(--tk-bg); border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; }
+.item.bissue.ask { border-color: color-mix(in srgb, var(--today) 55%, transparent); }
+.btag { font-style: normal; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 0 7px; }
+.btag.dec { color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent); }
+.btag.ask { color: var(--today); background: var(--tk-bg); }
+.bpost.decided .bbubble { border-width: 2px; border-color: color-mix(in srgb, var(--ok) 60%, transparent); }
 
 @media (prefers-color-scheme: dark) {
   :root { --claude: #e8956f; --claude-bg: rgba(232, 149, 111, .14); --muse: #6fa1ff; --muse-bg: rgba(111, 161, 255, .14); }

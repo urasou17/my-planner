@@ -2089,6 +2089,18 @@ function openBoard(n) {
   showView("board");
   loadBoard();
 }
+const BOARD_ASK = "颯汰さんの判断待ち";
+// ラベル（話題の種類の札）。色は GitHub のラベルの色（サーバーで6桁の英数字だけに絞っている）
+function boardLabels(labels) {
+  const box = el("span", "blabels");
+  for (const l of labels || []) {
+    const c = el("span", "blabel", l.name);
+    if (l.color) c.style.setProperty("--lc", "#" + l.color);
+    box.append(c);
+  }
+  return box;
+}
+const boardAsks = (x) => x.open && (x.labels || []).some((l) => l.name === BOARD_ASK);
 function renderBoard() {
   const box = $("#boardBox");
   box.textContent = "";
@@ -2103,13 +2115,19 @@ function renderBoard() {
   if (bd.n) {
     if (!th) { if (!bd.err) box.append(el("p", "empty", "読み込み中…")); return; }
     box.append(el("p", "bmeta", `#${th.n}・やり取り ${th.posts.length}件・${th.open ? "進行中" : "終了"}`));
+    if (th.labels && th.labels.length) box.append(boardLabels(th.labels));
     const wrap = el("div", "bposts");
     for (const p of th.posts) {
       const who = BOARD_WHO[p.who] ? p.who : "you";
-      const post = el("div", "bpost " + who);
+      const text = p.text || "";
+      const decided = /^決定\s*[:：]/.test(text); // 話がまとまったときのまとめ
+      const ask = /^颯汰さんへ\s*[:：]/m.test(text); // 持ち主への質問
+      const post = el("div", "bpost " + who + (decided ? " decided" : ""));
       const head = el("div", "bwho");
       head.append(el("b", "", BOARD_WHO[who]), el("span", "", boardTime(p.at) + (p.edited ? "（編集）" : "")));
-      post.append(head, el("div", "bbubble", p.text || "（本文なし）"));
+      if (decided) head.append(el("em", "btag dec", "決定"));
+      if (ask) head.append(el("em", "btag ask", "あなたへの質問"));
+      post.append(head, el("div", "bbubble", text || "（本文なし）"));
       wrap.append(post);
     }
     box.append(wrap);
@@ -2117,9 +2135,13 @@ function renderBoard() {
   }
 
   if (!bd.list) { if (!bd.err) box.append(el("p", "empty", "読み込み中…")); return; }
+  // 判断待ちの話題は上にまとめて出す
+  const issues = [...bd.list.issues].sort((a, b) => boardAsks(b) - boardAsks(a));
+  const asks = issues.filter(boardAsks).length;
+  if (asks) box.append(el("p", "basks", `あなたの判断を待っている話題が ${asks}件 あります`));
   const ul = el("ul");
-  for (const x of bd.list.issues) {
-    const li = el("li", "item bissue");
+  for (const x of issues) {
+    const li = el("li", "item bissue" + (boardAsks(x) ? " ask" : ""));
     const b = el("button", "body");
     b.type = "button";
     const left = el("span", "mleft");
@@ -2127,6 +2149,7 @@ function renderBoard() {
       el("span", "title", x.title),
       el("span", "minfo", `#${x.n}・${BOARD_WHO[x.who] || "あなた"}が始めた・返信 ${x.comments}件・${boardTime(x.updatedAt)}`)
     );
+    if (x.labels && x.labels.length) left.append(boardLabels(x.labels));
     b.append(left, el("span", "bstate " + (x.open ? "on" : "off"), x.open ? "進行中" : "終了"));
     b.onclick = () => openBoard(x.n);
     li.append(b);
