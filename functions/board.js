@@ -118,4 +118,48 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
   return { handle };
 }
 
-module.exports = { createBoard, parseAuthor, REPO };
+// 「颯汰さんの判断待ち」のラベルが付いた話題を、持ち主のスマホに通知する（1時間おきにサーバーが呼ぶ）
+// - 話題ごとに1回だけ（system/board の notified に番号を記録。ラベルが外れたら記録も消すので、付け直せばまた知らせる）
+// - 夜23時〜朝7時（日本時間）は送らず、朝7時以降の回でまとめて送る
+const ASK_LABEL = "颯汰さんの判断待ち";
+const APP_LINK = "https://urasou17.github.io/my-planner/?view=board";
+function createBoardWatch({ fetch, token, db, messaging, now = () => Date.now() }) {
+  async function run() {
+    if (!token) return { skipped: "no-token" };
+    const h = (new Date(now()).getUTCHours() + 9) % 24;
+    if (h >= 23 || h < 7) return { skipped: "night" };
+    const ref = db.doc("system/board");
+    const snap = await ref.get();
+    const st = snap.exists ? snap.data() : {};
+    if (!st.ownerUid) return { skipped: "no-owner" };
+    const res = await fetch(`${API}/repos/${REPO}/issues?state=open&per_page=50&labels=${encodeURIComponent(ASK_LABEL)}`, {
+      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-planner-board" }
+    });
+    if (!res.ok) return { skipped: `github-${res.status}` };
+    const asks = (await res.json()).filter((x) => !x.pull_request);
+    const before = Array.isArray(st.notified) ? st.notified : [];
+    const fresh = asks.filter((x) => !before.includes(x.number));
+    const notified = asks.map((x) => x.number); // ラベルが外れた話題は記録から消す
+    let sent = 0;
+    if (fresh.length) {
+      const toks = await db.collection(`users/${st.ownerUid}/tokens`).get();
+      const tokens = toks.docs.map((d) => d.get("token") || d.id);
+      if (tokens.length) {
+        const body = fresh.length === 1
+          ? `あなたの判断を待っています：${String(fresh[0].title || "").slice(0, 60)}`
+          : `あなたの判断を待っている話題が ${fresh.length}件 あります`;
+        const r = await messaging.sendEachForMulticast({
+          tokens,
+          notification: { title: "Claude × Muse 掲示板", body },
+          webpush: { fcmOptions: { link: APP_LINK }, notification: { icon: "https://urasou17.github.io/my-planner/icons/icon-192.png" } }
+        });
+        sent = r.successCount;
+      }
+    }
+    if (fresh.length || notified.length !== before.length) await ref.set({ notified }, { merge: true });
+    return { asks: asks.length, fresh: fresh.length, sent };
+  }
+  return { run };
+}
+
+module.exports = { createBoard, createBoardWatch, parseAuthor, REPO, ASK_LABEL };

@@ -337,6 +337,11 @@ $("#tabSDates").onclick = () => { showView("sdates"); renderSDates(); };
 $("#tabSMemo").onclick = () => showView("smemo");
 $("#tabSMembers").onclick = () => showView("smembers");
 $("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
+// 掲示板の通知を押して開いたとき（?view=board）は、掲示板を開く
+if (new URLSearchParams(location.search).get("view") === "board") {
+  view = "board";
+  history.replaceState(null, "", location.pathname + location.hash);
+}
 showView(view);
 
 // ---------- タスク ----------

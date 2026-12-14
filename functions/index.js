@@ -106,6 +106,18 @@ exports.discord = onRequest({ invoker: "public", maxInstances: 3, timeoutSeconds
   }
 });
 
+// Claude × Muse 掲示板：「颯汰さんの判断待ち」の話題ができたら、持ち主のスマホに知らせる（1時間おき・夜は休む）
+exports.boardWatch = onSchedule(
+  { schedule: "every 60 minutes", timeZone: "Asia/Tokyo", secrets: [GITHUB_BOARD_TOKEN] },
+  async () => {
+    if (!(await getCore().checkUsage())) return; // 無料の範囲を超えそうなときは止める
+    const { getMessaging } = require("firebase-admin/messaging");
+    const { createBoardWatch } = require("./board");
+    const w = createBoardWatch({ fetch, token: GITHUB_BOARD_TOKEN.value(), db: getFirestore(), messaging: getMessaging() });
+    logger.info(await w.run());
+  }
+);
+
 // Claude × Muse 掲示板（読むだけ）。アプリから Firebase のログイン情報を付けて呼ぶ
 // ?op=list（話題の一覧）／?op=thread&n=番号（その話題のやり取り）
 let board;

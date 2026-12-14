@@ -78,6 +78,13 @@
    - 「Generate token」で出た `github_pat_…` をコピー（チャットやファイルには貼らない）
 3. **鍵をサーバーに登録する（コマンドプロンプト）**: このリポジトリのフォルダで
    `firebase functions:secrets:set GITHUB_BOARD_TOKEN` →「Enter a value」で貼り付けて Enter（画面には表示されない）
-4. **サーバー側を反映する**: `git pull` → `firebase deploy --only functions:board`
+4. **サーバー側を反映する**: 最新のファイルにしてから（Git がなければ下の「サーバー側のファイルを最新にする」）`firebase deploy --only functions:board,functions:boardWatch`
 5. **開く**: アプリで「メモ」タブを長押し。最初に開いた人（持ち主）だけが見られるようになります
 - 鍵の期限が切れたら、2 と 3 をやり直す（4 は不要）
+- 「颯汰さんの判断待ち」ラベルの付いた話題ができると、1時間おきの確認でスマホに通知が届く（話題ごとに1回、夜23時〜朝7時は朝にまとめる）
+
+## サーバー側のファイルを最新にする（Git が入っていない PC で、コマンドプロンプト）
+このリポジトリのフォルダで次の1行を実行し、`cd functions` → `npm install` → `cd ..` のあと、反映（`firebase deploy …`）する
+```
+for %f in (activity.js board.js discord-config.js discord-setup.js discord.js index.js lib.js package.json package-lock.json) do curl -sL -o functions\%f https://raw.githubusercontent.com/urasou17/my-planner/main/functions/%f
+```

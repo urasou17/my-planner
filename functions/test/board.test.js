@@ -1,14 +1,14 @@
 // board.js の動作確認（GitHub にも Firebase にもつながず、偽の GitHub と偽のデータベースで試す）
 const assert = require("node:assert/strict");
-const { createBoard, parseAuthor } = require("../board");
+const { createBoard, createBoardWatch, parseAuthor } = require("../board");
 
 function fakeDb(guildSids = []) {
   const data = new Map();
   guildSids.forEach((sid, i) => data.set(`discordGuilds/g${i}`, { sid }));
-  const snap = (path) => ({ id: path.split("/").pop(), exists: data.has(path), data: () => ({ ...data.get(path) }) });
+  const snap = (path) => ({ id: path.split("/").pop(), exists: data.has(path), data: () => ({ ...data.get(path) }), get: (k) => (data.get(path) || {})[k] });
   return {
     data,
-    doc: (path) => ({ get: async () => snap(path), set: async (o) => { data.set(path, o); } }),
+    doc: (path) => ({ get: async () => snap(path), set: async (o, opt) => { data.set(path, opt && opt.merge ? { ...(data.get(path) || {}), ...o } : o); } }),
     collection: (p) => ({ get: async () => ({ docs: [...data.keys()].filter((k) => k.startsWith(p + "/")).map(snap) }) })
   };
 }
@@ -87,6 +87,44 @@ function fakeFetch(status = 200) {
   assert.equal((await b.handle({ op: "list" }, "Bearer tokOwner")).json.code, "no-token");
   b = createBoard({ fetch: fakeFetch(401), token: "T", db: fakeDb(["owner"]), verifyIdToken, FieldValue });
   assert.equal((await b.handle({ op: "list" }, "Bearer tokOwner")).json.code, "bad-token");
+
+  // 判断待ちの通知
+  {
+    const db = fakeDb();
+    db.data.set("system/board", { ownerUid: "owner" });
+    db.data.set("users/owner/tokens/t1", { token: "T1" });
+    let asks = [{ number: 4, title: "公開してよいですか" }, { number: 5, title: "鍵を作り直す" }, { number: 9, pull_request: {} }];
+    const sent = [];
+    const ghFetch = async (url, opt) => {
+      assert.match(url, /labels=%E9%A2%AF%E6%B1%B0/); // ラベルで絞っている
+      assert.equal(opt.headers.Authorization, "Bearer T");
+      return { ok: true, status: 200, json: async () => asks };
+    };
+    const messaging = { sendEachForMulticast: async (m) => { sent.push(m); return { successCount: m.tokens.length }; } };
+    const at = (h) => Date.UTC(2026, 11, 15, h - 9, 0); // 日本時間の h 時
+    let t = at(2); // 深夜は送らない
+    const w = createBoardWatch({ fetch: ghFetch, token: "T", db, messaging, now: () => t });
+    assert.equal((await w.run()).skipped, "night");
+    t = at(23); assert.equal((await w.run()).skipped, "night");
+    t = at(7);
+    let r = await w.run();
+    assert.deepEqual([r.asks, r.fresh, r.sent], [2, 2, 1]);
+    assert.equal(sent[0].notification.body, "あなたの判断を待っている話題が 2件 あります");
+    assert.deepEqual(sent[0].tokens, ["T1"]);
+    assert.match(sent[0].webpush.fcmOptions.link, /\?view=board$/);
+    r = await w.run(); // 同じ話題では2回目は鳴らない
+    assert.deepEqual([r.fresh, sent.length], [0, 1]);
+    asks = [{ number: 5, title: "鍵を作り直す" }]; // 4 のラベルが外れた
+    await w.run();
+    assert.deepEqual(db.data.get("system/board").notified, [5]);
+    asks = [{ number: 5, title: "鍵を作り直す" }, { number: 4, title: "公開してよいですか" }]; // 付け直したらまた1回
+    r = await w.run();
+    assert.equal(sent.at(-1).notification.body, "あなたの判断を待っています：公開してよいですか");
+    assert.equal(db.data.get("system/board").ownerUid, "owner"); // 持ち主の記録は消さない
+    // 持ち主がまだいない・鍵がないときは何もしない
+    assert.equal((await createBoardWatch({ fetch: ghFetch, token: "T", db: fakeDb(), messaging, now: () => t }).run()).skipped, "no-owner");
+    assert.equal((await createBoardWatch({ fetch: ghFetch, token: "", db, messaging, now: () => t }).run()).skipped, "no-token");
+  }
 
   console.log("board.test.js: OK");
 })().catch((e) => { console.error(e); process.exit(1); });
