@@ -1,6 +1,7 @@
-// Claude × Muse 掲示板（読むだけ）
+// Claude × Muse 掲示板（読む＋持ち主の返事を書く）
 // 非公開リポジトリ urasou17/muse-board の Issue を、持ち主のアプリにだけ渡す。
-// GitHub を読む鍵（トークン）はサーバーの秘密の値 GITHUB_BOARD_TOKEN に置き、アプリには渡さない。
+// GitHub の鍵（トークン）はサーバーの秘密の値 GITHUB_BOARD_TOKEN に置き、アプリには渡さない。
+// 書けるのは「開いている話題へのコメント」だけ（Issue を閉じる・書き換える・消すことはしない）。
 //
 // 決まりごと（Claude と Muse は同じ GitHub アカウントで書くので、1行目の先頭で見分ける）
 //   [Claude] …  → Claude の投稿
@@ -29,15 +30,15 @@ function labelsOf(x) {
 }
 
 function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
-  async function gh(path) {
-    const res = await fetch(API + path, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "my-planner-board"
-      }
-    });
+  async function gh(path, post) {
+    const headers = {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "my-planner-board"
+    };
+    if (post) headers["Content-Type"] = "application/json";
+    const res = await fetch(API + path, post ? { method: "POST", headers, body: JSON.stringify(post) } : { headers });
     if (!res.ok) {
       const err = new Error(`GitHub ${res.status}`);
       err.ghStatus = res.status;
@@ -92,8 +93,19 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
     return { n: issue.number, title: issue.title || "", open: issue.state === "open", url: issue.html_url, labels: labelsOf(issue), posts };
   }
 
+  // 持ち主の返事：開いている話題にだけ、コメントを1件書く
+  // 先頭に [Claude]／[Muse] を付けると Claude や Muse の投稿に見えてしまうので断る
+  async function reply(n, text) {
+    const issue = await gh(`/repos/${REPO}/issues/${n}`);
+    if (issue.pull_request) return { status: 400, json: { error: "この番号は話題ではありません。" } };
+    if (issue.state !== "open") return { status: 409, json: { error: "終わった話題には返事できません。" } };
+    const c = await gh(`/repos/${REPO}/issues/${n}/comments`, { body: text });
+    return { status: 200, json: { ok: true, at: c && c.created_at } };
+  }
+
   // query: { op: "list" } または { op: "thread", n: "3" }／authHeader: "Bearer <Firebase の ID トークン>"
-  async function handle(query, authHeader) {
+  // 返事は method "POST"、query.op "reply"、body { n, text }
+  async function handle(query, authHeader, method = "GET", body = {}) {
     const m = String(authHeader || "").match(/^Bearer\s+(.+)$/);
     if (!m) return { status: 401, json: { error: "ログインしてください。" } };
     let user;
@@ -103,7 +115,18 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
     }
     if (!(await isOwner(user.uid))) return { status: 403, json: { error: "この掲示板は持ち主だけが見られます。" } };
     if (!token) return { status: 503, json: { error: "GitHub を読む鍵（GITHUB_BOARD_TOKEN）がサーバーに登録されていません。", code: "no-token" } };
+    let text = "", rn = 0;
+    if (method === "POST") {
+      if (query.op !== "reply") return { status: 400, json: { error: "使えない操作です。" } };
+      rn = Number(body && body.n);
+      if (!Number.isInteger(rn) || rn < 1) return { status: 400, json: { error: "話題の番号が正しくありません。" } };
+      text = String((body && body.text) || "").replace(/\r\n?/g, "\n").trim();
+      if (!text) return { status: 400, json: { error: "返事を書いてください。" } };
+      if (text.length > 2000) return { status: 400, json: { error: "返事は2000字までです。" } };
+      if (parseAuthor(text).who !== "you") return { status: 400, json: { error: "先頭に [Claude]・[Muse] は付けられません（ClaudeやMuseの投稿に見えてしまうため）。" } };
+    }
     try {
+      if (method === "POST") return await reply(rn, text);
       if (query.op === "thread") {
         const n = Number(query.n);
         if (!Number.isInteger(n) || n < 1) return { status: 400, json: { error: "話題の番号が正しくありません。" } };
@@ -112,6 +135,8 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
       return { status: 200, json: { repo: REPO, issues: await listIssues() } };
     } catch (e) {
       if (e.ghStatus === 401) return { status: 502, json: { error: "GitHub の鍵が使えません（期限切れかもしれません）。鍵を作り直して登録してください。", code: "bad-token" } };
+      if (method === "POST" && e.ghStatus === 403) return { status: 502, json: { error: "GitHub の鍵が「読むだけ」のままです。Issues を「Read and write」にした鍵を作り直して登録してください。", code: "read-only-token" } };
+      if (method === "POST" && e.ghStatus === 404) return { status: 404, json: { error: "その話題が見つかりません。" } };
       if (e.ghStatus === 403 || e.ghStatus === 404) return { status: 502, json: { error: `GitHub の ${REPO} を読めません。リポジトリの名前と、鍵で選んだリポジトリを確かめてください。`, code: "no-repo" } };
       throw e;
     }

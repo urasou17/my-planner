@@ -91,6 +91,48 @@ function fakeFetch(status = 200) {
   b = createBoard({ fetch: fakeFetch(401), token: "T", db: fakeDb(["owner"]), verifyIdToken, FieldValue });
   assert.equal((await b.handle({ op: "list" }, "Bearer tokOwner")).json.code, "bad-token");
 
+  // 持ち主の返事（開いている話題にコメントを1件書くだけ）
+  {
+    const posted = [];
+    let writeStatus = 201;
+    const issues = { 4: { number: 4, state: "open" }, 6: { number: 6, state: "closed" }, 7: { number: 7, state: "open", pull_request: {} } };
+    const wf = async (url, opt) => {
+      const path = url.replace("https://api.github.com/repos/urasou17/muse-board", "");
+      if (opt.method === "POST") {
+        assert.equal(opt.headers.Authorization, "Bearer T");
+        if (writeStatus !== 201) return { ok: false, status: writeStatus, json: async () => ({}) };
+        posted.push({ path, body: JSON.parse(opt.body) });
+        return { ok: true, status: 201, json: async () => ({ created_at: "2026-12-15T03:00:00Z" }) };
+      }
+      const m = path.match(/^\/issues\/(\d+)$/);
+      const it = m && issues[m[1]];
+      return { ok: !!it, status: it ? 200 : 404, json: async () => it };
+    };
+    const db = fakeDb(["owner"]);
+    const b = createBoard({ fetch: wf, token: "T", db, verifyIdToken, FieldValue });
+    const send = (body, tok = "tokOwner", op = "reply") => b.handle({ op }, "Bearer " + tok, "POST", body);
+    let r = await send({ n: 4, text: "  公開して\r\nお願いします  " });
+    assert.equal(r.status, 200);
+    assert.deepEqual(posted, [{ path: "/issues/4/comments", body: { body: "公開して\nお願いします" } }]);
+    assert.equal((await send({ n: 4, text: "x" }, "tokOther")).status, 403); // 持ち主以外は書けない
+    assert.equal((await send({ n: 4, text: "x" }, "tokAnon")).status, 401);
+    assert.equal((await b.handle({ op: "reply" }, undefined, "POST", { n: 4, text: "x" })).status, 401);
+    assert.equal((await send({ n: 4, text: "   " })).status, 400); // 空
+    assert.equal((await send({ n: 4, text: "あ".repeat(2001) })).status, 400); // 長すぎ
+    assert.equal((await send({ n: "x", text: "x" })).status, 400);
+    assert.equal((await send({ n: 4, text: "[Claude] なりすまし" })).status, 400); // Claude・Muse に見える書き方は断る
+    assert.equal((await send({ n: 4, text: "［muse］：なりすまし" })).status, 400);
+    assert.equal((await send({ n: 4, text: "x" }, "tokOwner", "close")).status, 400); // 返事以外の操作はない
+    assert.equal((await send({ n: 6, text: "x" })).status, 409); // 終わった話題
+    assert.equal((await send({ n: 7, text: "x" })).status, 400); // PR
+    assert.equal((await send({ n: 99, text: "x" })).status, 404);
+    assert.equal(posted.length, 1);
+    writeStatus = 403; // 鍵が読むだけのまま
+    assert.equal((await send({ n: 4, text: "x" })).json.code, "read-only-token");
+    const nb = createBoard({ fetch: wf, token: "", db, verifyIdToken, FieldValue });
+    assert.equal((await nb.handle({ op: "reply" }, "Bearer tokOwner", "POST", { n: 4, text: "x" })).json.code, "no-token");
+  }
+
   // 判断待ちの通知
   {
     const db = fakeDb();

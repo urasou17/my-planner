@@ -118,14 +118,14 @@ exports.boardWatch = onSchedule(
   }
 );
 
-// Claude × Muse 掲示板（読むだけ）。アプリから Firebase のログイン情報を付けて呼ぶ
-// ?op=list（話題の一覧）／?op=thread&n=番号（その話題のやり取り）
+// Claude × Muse 掲示板。アプリから Firebase のログイン情報を付けて呼ぶ
+// GET ?op=list（話題の一覧）／GET ?op=thread&n=番号（その話題のやり取り）／POST ?op=reply { n, text }（持ち主の返事）
 let board;
 exports.board = onRequest({
   invoker: "public", maxInstances: 2, timeoutSeconds: 30, secrets: [GITHUB_BOARD_TOKEN],
   cors: ["https://urasou17.github.io", /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/]
 }, async (req, res) => {
-  if (req.method !== "GET") { res.status(405).json({ error: "GET only" }); return; }
+  if (req.method !== "GET" && req.method !== "POST") { res.status(405).json({ error: "GET / POST only" }); return; }
   if (!board) {
     const { getAuth } = require("firebase-admin/auth");
     const { createBoard } = require("./board");
@@ -135,7 +135,7 @@ exports.board = onRequest({
     });
   }
   try {
-    const r = await board.handle(req.query || {}, req.get("Authorization"));
+    const r = await board.handle(req.query || {}, req.get("Authorization"), req.method, req.method === "POST" && req.body && typeof req.body === "object" ? req.body : {});
     res.set("Cache-Control", "no-store");
     res.status(r.status).json(r.json);
   } catch (e) {

@@ -2070,22 +2070,25 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { renderAll(); if (currentUser) syncNotifyBtn(); if (view === "board") loadBoard(); }
 });
 
-// ---------- Claude × Muse 掲示板（読むだけ） ----------
+// ---------- Claude × Muse 掲示板（読む＋持ち主の返事） ----------
 // 記録は非公開リポジトリ urasou17/muse-board の Issue（1つの話題＝1つの Issue）。
 // サーバーの関数 board が、持ち主のログインを確かめてから GitHub を読んで渡す（GitHub の鍵はアプリに置かない）。
 const BOARD_URL = "https://asia-northeast1-my-planner-808b1.cloudfunctions.net/board";
 const BOARD_WHO = { claude: "Claude", muse: "Muse", you: "あなた" };
-const bd = { n: null, list: null, thread: null, loading: false, err: null, seq: 0 };
+const bd = { n: null, list: null, thread: null, loading: false, err: null, seq: 0, sending: false };
+const bdDrafts = {}; // 返事の書きかけ（話題ごと。画面の中だけで覚え、送ったら消す）
 function boardTime(iso) {
   const d = new Date(iso);
   if (isNaN(d)) return "";
   return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]}) ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
-async function boardFetch(params) {
+async function boardFetch(params, post) {
   const tok = await currentUser.getIdToken();
   let res;
   try {
-    res = await fetch(BOARD_URL + "?" + new URLSearchParams(params), { headers: { Authorization: "Bearer " + tok }, cache: "no-store" });
+    const opt = { headers: { Authorization: "Bearer " + tok }, cache: "no-store" };
+    if (post) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(post); }
+    res = await fetch(BOARD_URL + "?" + new URLSearchParams(params), opt);
   } catch {
     throw new Error("掲示板のサーバーにつながりません。サーバーへの反映（firebase deploy）がまだか、通信が切れています。");
   }
@@ -2115,6 +2118,8 @@ async function loadBoard() {
 function openBoard(n) {
   bd.n = n || null;
   if (bd.thread && bd.thread.n !== bd.n) bd.thread = null;
+  $("#boardReplyText").value = (bd.n && bdDrafts[bd.n]) || "";
+  $("#boardReplyText").dispatchEvent(new Event("input"));
   showView("board");
   loadBoard();
 }
@@ -2139,6 +2144,7 @@ function renderBoard() {
   $("#boardHint").hidden = !!bd.n;
   $("#boardReload").disabled = bd.loading;
   $("#boardReload").textContent = bd.loading ? "読み込み中…" : "更新";
+  $("#boardReply").hidden = !(th && th.open); // 返事は開いている話題にだけ
   if (bd.err) box.append(el("p", "empty", bd.err.message));
 
   if (bd.n) {
@@ -2190,3 +2196,28 @@ function renderBoard() {
 longPress($("#tabMemo"), () => openBoard(null));
 $("#boardBack").onclick = () => openBoard(null);
 $("#boardReload").onclick = () => loadBoard();
+const boardReplyCount = () => { $("#boardReplyCount").textContent = `${$("#boardReplyText").value.length} / 2000`; };
+$("#boardReplyText").addEventListener("input", () => { if (bd.n) bdDrafts[bd.n] = $("#boardReplyText").value; boardReplyCount(); });
+$("#boardReply").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const n = bd.n;
+  const text = $("#boardReplyText").value.trim();
+  if (!n || !text || bd.sending) return;
+  if (/^\s*[\[［【]\s*(claude|muse)\s*[\]］】]/i.test(text)) { toast("先頭に [Claude]・[Muse] は付けられません"); return; }
+  if (!confirm(`#${n} に返事を送りますか？（送ったあとは消せません）\n\n${text.length > 200 ? text.slice(0, 200) + "…" : text}`)) return;
+  bd.sending = true;
+  $("#boardReplySend").disabled = true;
+  $("#boardReplySend").textContent = "送信中…";
+  try {
+    await boardFetch({ op: "reply" }, { n, text });
+    delete bdDrafts[n];
+    if (bd.n === n) { $("#boardReplyText").value = ""; boardReplyCount(); }
+    toast("返事を送りました");
+    if (bd.n === n) loadBoard();
+  } catch (err) {
+    toast(err.message || "送れませんでした");
+  }
+  bd.sending = false;
+  $("#boardReplySend").disabled = false;
+  $("#boardReplySend").textContent = "送信";
+});
