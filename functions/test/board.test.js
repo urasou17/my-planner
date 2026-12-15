@@ -105,11 +105,11 @@ function fakeFetch(status = 200) {
     };
     const messaging = { sendEachForMulticast: async (m) => { sent.push(m); return { successCount: m.tokens.length }; } };
     const at = (h) => Date.UTC(2026, 11, 15, h - 9, 0); // 日本時間の h 時
-    let t = at(2); // 深夜は送らない
+    let t = at(4); // 朝4時〜11時は送らない
     const w = createBoardWatch({ fetch: ghFetch, token: "T", db, messaging, now: () => t });
     assert.equal((await w.run()).skipped, "night");
-    t = at(23); assert.equal((await w.run()).skipped, "night");
-    t = at(7);
+    t = at(10); assert.equal((await w.run()).skipped, "night");
+    t = at(11);
     let r = await w.run();
     assert.deepEqual([r.asks, r.fresh, r.sent], [2, 2, 1]);
     assert.equal(sent[0].notification.body, "あなたの判断を待っている話題が 2件 あります");

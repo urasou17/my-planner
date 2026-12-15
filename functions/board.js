@@ -122,14 +122,14 @@ function createBoard({ fetch, token, db, verifyIdToken, FieldValue }) {
 
 // 「颯汰さんの判断待ち」のラベルが付いた話題を、持ち主のスマホに通知する（1時間おきにサーバーが呼ぶ）
 // - 話題ごとに1回だけ（system/board の notified に番号を記録。ラベルが外れたら記録も消すので、付け直せばまた知らせる）
-// - 夜23時〜朝7時（日本時間）は送らず、朝7時以降の回でまとめて送る
+// - 朝4時〜11時（日本時間）は送らず、11時以降の回でまとめて送る（颯汰さんの希望。夜23時〜4時は送る）
 const ASK_LABEL = "颯汰さんの判断待ち";
 const APP_LINK = "https://urasou17.github.io/my-planner/?view=board";
 function createBoardWatch({ fetch, token, db, messaging, now = () => Date.now() }) {
   async function run() {
     if (!token) return { skipped: "no-token" };
     const h = (new Date(now()).getUTCHours() + 9) % 24;
-    if (h >= 23 || h < 7) return { skipped: "night" };
+    if (h >= 4 && h < 11) return { skipped: "night" };
     const ref = db.doc("system/board");
     const snap = await ref.get();
     const st = snap.exists ? snap.data() : {};
