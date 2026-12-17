@@ -7,12 +7,10 @@
 const MIN = 60 * 1000;
 const OFFSETS = [60, 5];          // タスク・予定は何分前に通知するか
 const WINDOW = 65 * MIN;          // 1回の確認で予約する範囲（60分＋予備5分）
-const COLS = ["tasks", "events", "memos"];
-const MAX_OFFSET = 7 * 24 * 60;   // サブスクは最大1週間前まで選べる（分）
-const ITEM_MAX_OFFSET = 2 * 24 * 60; // タスク・予定は最大2日前まで（「1日前」「前日の夜9時」など）
+// alerts（お知らせ）：アプリが作る通知（サブスクの支払日の前日・引き落としの残高不足など）。題名と本文はアプリが決める
+const COLS = ["tasks", "events", "alerts"];
+const ITEM_MAX_OFFSET = 2 * 24 * 60; // 最大2日前まで（「1日前」「前日の夜9時」「2日前の朝」など）
 const REC_GRACE = 10 * MIN;       // 繰り返しの予定は、開始から10分たったら次の回へ進める
-// サブスクの支払日が過ぎたら、次の支払日に進める（当日の通知を送り終えてから）
-const ADVANCE_GRACE = 2 * 60 * MIN;
 const APP_URL = "https://urasou17.github.io/my-planner/";
 
 // 無料の範囲（2026年12月時点）。Firestore は1日ごと、それ以外は1か月ごとに戻る。
@@ -41,10 +39,9 @@ function jstLabel(ms) {
 
 // 何分前に通知するか（本人が選んだタイミング。選んでいない古いデータは1時間前と5分前）
 function offsetsOf(col, it) {
-  if (col !== "memos" && !Array.isArray(it && it.offsets)) return OFFSETS;
-  const max = col === "memos" ? MAX_OFFSET : ITEM_MAX_OFFSET;
+  if (col !== "alerts" && !Array.isArray(it && it.offsets)) return OFFSETS;
   const o = Array.isArray(it && it.offsets) ? it.offsets : [];
-  return o.filter((m) => Number.isInteger(m) && m >= 0 && m <= max).slice(0, 4);
+  return o.filter((m) => Number.isInteger(m) && m >= 0 && m <= ITEM_MAX_OFFSET).slice(0, 4);
 }
 
 // 締め切り（開始）時刻 at に対して、(now, now + horizon] に入る通知
@@ -57,24 +54,13 @@ function remindersFor(atMs, nowMs, horizon, offsets = OFFSETS) {
 function shouldNotify(col, it) {
   if (!(it && it.notify === true && it.at)) return false;
   if (col === "tasks") return !it.done;
-  if (col === "memos") return it.kind === "sub" && offsetsOf(col, it).length > 0;
+  if (col === "alerts") return offsetsOf(col, it).length > 0;
   return true;
 }
 
 // 日付 "YYYY-MM-DD" ＋ 時刻 "HH:MM"（日本時間）→ ミリ秒
 function jstMs(day, time) { return Date.parse(`${day}T${time || "09:00"}:00+09:00`); }
 function ymdJst(ms) { return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10); }
-// サブスクの次の支払日（毎月は同じ日、ない日は月末。毎年は同じ月日）
-function nextPayDate(day, cycle, dom) {
-  const [y, m, d] = day.split("-").map(Number);
-  const months = cycle === "yearly" ? 12 : 1;
-  const ny = y + Math.floor((m - 1 + months) / 12);
-  const nm = ((m - 1 + months) % 12) + 1;
-  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
-  const nd = Math.min(dom || d, last);
-  return `${ny}-${String(nm).padStart(2, "0")}-${String(nd).padStart(2, "0")}`;
-}
-
 // 繰り返しの予定（アプリの occursOn と同じ考え方。日付は日本時間の "YYYY-MM-DD"）
 const dayMs = (day) => Date.parse(`${day}T00:00:00Z`);
 const wdOf = (day) => new Date(dayMs(day)).getUTCDay();
@@ -116,7 +102,6 @@ function nextOccurrenceMs(ev, fromMs) {
   return null;
 }
 
-function yen(n) { return `¥${Number(n || 0).toLocaleString("ja-JP")}`; }
 
 function durLabel(min) {
   if (min < 60) return `${min}分`;
@@ -126,7 +111,10 @@ function durLabel(min) {
 }
 
 function messageFor(col, it, offset, atMs) {
-  if (col !== "memos" && atMs && offset >= 180) {
+  if (col === "alerts") {
+    return { title: String(it.title || "お知らせ").slice(0, 100), body: String(it.body || "").slice(0, 300) };
+  }
+  if (atMs && offset >= 180) {
     // 3時間以上前の通知は「明日 18:00 締め切り」のように日時で知らせる
     const sendDay = ymdJst(atMs - offset * MIN), day = ymdJst(atMs);
     const tomorrow = ymdJst(Date.parse(`${sendDay}T12:00:00+09:00`) + 24 * 3600 * 1000);
@@ -134,12 +122,8 @@ function messageFor(col, it, offset, atMs) {
     const dayWord = day === sendDay ? "今日" : day === tomorrow ? "明日" : `${Number(mm)}/${Number(dd)}`;
     const hhmm = new Date(atMs + 9 * 3600 * 1000).toISOString().slice(11, 16);
     if (col === "tasks") return { title: `${dayWord} ${hhmm} 締め切り`, body: it.title || "タスク" };
+    if (it.test) return { title: `${dayWord} ${hhmm}からテストです`, body: it.title || "テスト" };
     return { title: `${dayWord} ${hhmm}から予定があります`, body: it.title || "予定" };
-  }
-  if (col === "memos") {
-    const [, mm, dd] = (it.nextDate || "--").split("-");
-    const day = offset === 0 ? "今日" : offset === 1440 ? "明日" : `${Math.round(offset / 1440)}日後`;
-    return { title: `${day}はサブスクの支払日です`, body: `${it.title || "サブスク"} ${yen(it.amount)}（${Number(mm)}/${Number(dd)}）` };
   }
   const when = durLabel(offset);
   if (col === "tasks") {
@@ -254,7 +238,7 @@ function createCore({ db, FieldValue, Timestamp, messaging, enqueueTask, now = (
       advanced++;
     }
     for (const col of COLS) {
-      const ahead = (col === "memos" ? MAX_OFFSET : ITEM_MAX_OFFSET) * MIN;
+      const ahead = ITEM_MAX_OFFSET * MIN;
       const snap = await db.collectionGroup(col)
         .where("notify", "==", true)
         .where("at", ">", Timestamp.fromMillis(t))
@@ -270,21 +254,6 @@ function createCore({ db, FieldValue, Timestamp, messaging, enqueueTask, now = (
           queued++;
         }
       }
-    }
-    // 支払日が過ぎたサブスクを、次の支払日に進める（アプリを開いていなくても次の通知が届くように）
-    const past = await db.collectionGroup("memos")
-      .where("notify", "==", true)
-      .where("at", "<=", Timestamp.fromMillis(t - ADVANCE_GRACE))
-      .get();
-    reads += Math.max(1, past.size);
-    for (const doc of past.docs) {
-      const it = doc.data();
-      if (it.kind !== "sub" || !it.nextDate) continue;
-      let day = it.nextDate;
-      for (let i = 0; i < 1000 && jstMs(day, it.notifyTime) <= t; i++) day = nextPayDate(day, it.cycle, it.dom);
-      await doc.ref.update({ nextDate: day, at: Timestamp.fromMillis(jstMs(day, it.notifyTime)) });
-      writes++;
-      advanced++;
     }
     await record({ reads, writes, taskOps });
     return { queued, advanced };
@@ -332,6 +301,6 @@ function createCore({ db, FieldValue, Timestamp, messaging, enqueueTask, now = (
 
 module.exports = {
   createCore, remindersFor, nextChange, dayKey, monthKey, messageFor, taskId, jstLabel,
-  offsetsOf, nextPayDate, jstMs, ymdJst, occursOn, nextOccurrenceMs, durLabel,
+  offsetsOf, jstMs, ymdJst, occursOn, nextOccurrenceMs, durLabel,
   FREE, LIMIT_RATIO, OFFSETS, WINDOW, MIN
 };

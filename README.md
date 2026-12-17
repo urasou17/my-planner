@@ -89,3 +89,15 @@
 ```
 for %f in (activity.js board.js discord-config.js discord-setup.js discord.js index.js lib.js package.json package-lock.json) do curl -sL -o functions\%f https://raw.githubusercontent.com/urasou17/my-planner/main/functions/%f
 ```
+通知の索引（`firestore.indexes.json`）・ルールが変わったときは、これも取ってくる
+```
+for %f in (firestore.indexes.json firestore.rules) do curl -sL -o %f https://raw.githubusercontent.com/urasou17/my-planner/main/%f
+```
+
+## ホーム・家計簿・時間割を使い始める（2026-12 の改修のあと、最初に1回だけ）
+1. **サーバーを反映**: 上の「サーバー側のファイルを最新にする」の2つの行を実行 → `cd functions` → `npm install` → `cd ..` → `firebase deploy --only firestore,functions`
+   - 「onMemoWritten を消しますか（delete）」と英語で聞かれたら `y`（古いサブスク通知の仕組みで、もう使わない）
+2. **アプリを開き直す**（iPhone はホーム画面のアイコンを一度上にスワイプして閉じてから開く）
+3. **右上の⚙（設定）で入れる**: バイト（時給・休憩の決まり）／時間割（学期・時限の時刻）／口座（使い始めの残高）／カード（締め日・引き落とし日・翌月か翌々月・引き落とし口座・解約予定、ポンタのノルマの年の始まり）
+4. **授業を登録**: 追加 → 予定 → 「📚 時間割…」→ 空いたマスを押す
+5. **サブスクを登録**: 追加 → お金 → 「サブスク」

@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="my-planner">
-<link rel="stylesheet" href="style.css?v=20261215-5">
+<link rel="stylesheet" href="style.css?v=20261218-1">
 </head>
 <body>
 
@@ -30,6 +30,7 @@
       <button id="weekFrom" type="button" class="toggle" aria-pressed="true" hidden>今日から</button>
     </div>
     <div class="me">
+      <button id="settingsBtn" type="button" class="small iconbtn" aria-label="設定"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2.1 1.2M17.7 15.3l2.1 1.2M4.2 16.5l2.1-1.2M17.7 8.7l2.1-1.2"/></svg></button>
       <button id="searchBtn" type="button" class="small iconbtn" aria-label="検索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
       <button id="sharedBtn" type="button" class="small sharedbtn" aria-pressed="false">共有スペース</button>
     </div>
@@ -41,10 +42,25 @@
   <p id="syncMsg" class="msg wrap" role="status"></p>
   <p id="pausedMsg" class="pausedmsg wrap" role="status" hidden></p>
 
-  <!-- タスク画面 -->
-  <main id="tasksView" class="wrap view">
-    <p class="lphint">項目を長押しすると、編集・削除できます</p>
-    <div id="lists"></div>
+  <!-- ホーム（今日の予定・期限の近いタスク・お金のひとこと。すべてのタスクもここから開く） -->
+  <main id="homeView" class="wrap view">
+    <section class="hsec">
+      <h2 class="hh" id="homeTodayHead">今日の予定</h2>
+      <div id="homeToday"></div>
+    </section>
+    <section class="hsec">
+      <h2 class="hh">期限の近いタスク</h2>
+      <div id="homeTasks"></div>
+      <button id="allTasksBtn" type="button" class="small wide" aria-expanded="false">すべてのタスク</button>
+      <div id="allTasks" hidden>
+        <p class="lphint">項目を長押しすると、編集・削除できます</p>
+        <div id="lists"></div>
+      </div>
+    </section>
+    <section class="hsec">
+      <h2 class="hh">お金</h2>
+      <div id="homeMoney"></div>
+    </section>
   </main>
 
   <!-- スケジュール画面（1日の予定を時間の目盛りに並べる） -->
@@ -54,7 +70,12 @@
       <h2 id="schedLabel"></h2>
       <button id="schedNext" type="button" aria-label="次の日">›</button>
       <button id="schedToday" type="button" class="small">今日</button>
-      <button id="schedWeek" type="button" class="small toggle" aria-pressed="false">直近一週間</button>
+      <div class="seg calsw" role="group" aria-label="表示の切り替え">
+        <button type="button" data-cv="month" aria-pressed="false">月</button>
+        <button type="button" data-cv="week" aria-pressed="false">週</button>
+        <button type="button" data-cv="day" aria-pressed="true">1日</button>
+        <button type="button" data-cv="days7" aria-pressed="false">7日</button>
+      </div>
     </div>
     <p class="lphint">予定を長押しすると、編集・削除できます</p>
     <div id="schedGrid"></div>
@@ -67,9 +88,11 @@
       <h2 id="calLabel"></h2>
       <button id="calNext" type="button" aria-label="次へ">›</button>
       <button id="calToday" type="button" class="small">今日</button>
-      <div class="seg" role="group" aria-label="表示の切り替え">
-        <button id="modeMonth" type="button" aria-pressed="true">月</button>
-        <button id="modeWeek" type="button" aria-pressed="false">週</button>
+      <div class="seg calsw" role="group" aria-label="表示の切り替え">
+        <button id="modeMonth" type="button" data-cv="month" aria-pressed="true">月</button>
+        <button id="modeWeek" type="button" data-cv="week" aria-pressed="false">週</button>
+        <button type="button" data-cv="day" aria-pressed="false">1日</button>
+        <button type="button" data-cv="days7" aria-pressed="false">7日</button>
       </div>
     </div>
     <div id="shiftSum" class="shiftsum" hidden></div>
@@ -82,11 +105,27 @@
     <div id="addKind" class="seg wide" role="group" aria-label="追加するもの">
       <button id="addKindTask" type="button" aria-pressed="true">タスク</button>
       <button id="addKindEvent" type="button" aria-pressed="false">予定</button>
-      <button id="addKindShift" type="button" aria-pressed="false">シフト</button>
+      <button id="addKindMoney" type="button" aria-pressed="false">お金</button>
       <button id="addKindMemo" type="button" aria-pressed="false">メモ</button>
       <button id="addKindDate" type="button" aria-pressed="false" hidden>候補日</button>
     </div>
     <div id="addHost" class="addhost"></div>
+  </main>
+
+  <!-- 家計簿 -->
+  <main id="moneyView" class="wrap view" hidden>
+    <div class="calbar">
+      <button id="moneyPrev" type="button" aria-label="前の月">‹</button>
+      <h2 id="moneyLabel"></h2>
+      <button id="moneyNext" type="button" aria-label="次の月">›</button>
+      <button id="moneyThis" type="button" class="small">今月</button>
+    </div>
+    <div id="moneyBox"></div>
+  </main>
+
+  <!-- 設定（バイト・時間割・口座・カード・タグ） -->
+  <main id="settingsView" class="wrap view" hidden>
+    <div id="settingsBox"></div>
   </main>
 
   <!-- メモ画面 -->
@@ -138,13 +177,13 @@
 
   <!-- 下のタブ -->
   <nav class="tabbar" aria-label="画面の切り替え">
-    <button id="tabTasks" data-mode="personal" type="button" class="tab" aria-current="page">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>
-      <span>タスク</span>
+    <button id="tabHome" data-mode="personal" type="button" class="tab" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5L12 4.5l8 7"/><path d="M6.5 10v9.5h11V10"/><path d="M10 19.5v-5h4v5"/></svg>
+      <span>ホーム</span>
     </button>
-    <button id="tabSched" data-mode="personal" type="button" class="tab">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
-      <span>スケジュール</span>
+    <button id="tabCal" data-mode="personal" type="button" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+      <span>カレンダー</span>
     </button>
     <button id="tabSDates" data-mode="shared" type="button" class="tab" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M8 15l2 2 4-4"/></svg>
@@ -154,9 +193,9 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>
       <span>追加</span>
     </button>
-    <button id="tabCal" data-mode="personal" type="button" class="tab">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
-      <span>カレンダー</span>
+    <button id="tabMoney" data-mode="personal" type="button" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><path d="M15.5 14.5h2.5"/></svg>
+      <span>家計簿</span>
     </button>
     <button id="tabMemo" data-mode="personal" type="button" class="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11h6M9 15h6M9 7.5h3"/></svg>
@@ -195,18 +234,18 @@
         <input id="itemEnd" type="time" aria-label="終了時刻">
       </div>
     </div>
-    <div id="shiftBox">
-      <p class="hint">終了が開始より前なら、次の日まで（日またぎ）として計算します</p>
-      <div class="row2">
-        <div>
-          <label for="itemBreak">休憩（分）</label>
-          <input id="itemBreak" type="number" inputmode="numeric" min="0" max="600" step="5" value="0">
-        </div>
-        <div>
-          <label for="itemWage">時給（円）</label>
-          <input id="itemWage" type="number" inputmode="numeric" min="0" max="100000" step="1" placeholder="例：1100">
-        </div>
-      </div>
+    <div id="jobBox">
+      <label class="check"><input id="itemJob" type="checkbox"> バイト（時給・休憩は「設定」で1回だけ入れます）</label>
+      <p id="jobHint" class="hint" hidden>終了が開始より前なら、次の日まで（日またぎ）として計算します</p>
+    </div>
+    <div id="testBox">
+      <label for="itemTest">授業のテスト（なくてもOK）</label>
+      <select id="itemTest"><option value="">テストではない</option></select>
+      <p id="testHint" class="hint" hidden>テストは前日の夜9時に1回だけ通知します</p>
+    </div>
+    <div id="classLinkBox">
+      <label for="itemClass">授業（課題なら選ぶ・なくてもOK）</label>
+      <select id="itemClass"><option value="">結びつけない</option></select>
     </div>
     <div id="colorBox">
       <label>色</label>
@@ -290,6 +329,127 @@
   </form>
 </dialog>
 
+<!-- お金の記録（支出・収入・振替・サブスク）。追加画面でも同じフォームを使う -->
+<dialog id="moneyDialog">
+  <form id="moneyForm" method="dialog">
+    <h2 id="moneyHead">編集</h2>
+    <div id="mType" class="seg wide" role="group" aria-label="お金の種類">
+      <button type="button" data-mt="expense" aria-pressed="true">支出</button>
+      <button type="button" data-mt="income" aria-pressed="false">収入</button>
+      <button type="button" data-mt="transfer" aria-pressed="false">振替</button>
+      <button type="button" data-mt="sub" aria-pressed="false">サブスク</button>
+    </div>
+    <p id="mTypeHint" class="hint"></p>
+    <div class="row2">
+      <div>
+        <label for="mAmount">金額（円）</label>
+        <input id="mAmount" type="number" inputmode="numeric" min="1" max="100000000" step="1" required placeholder="例：1200">
+      </div>
+      <div>
+        <label for="mDate" id="mDateLabel">日付</label>
+        <input id="mDate" type="date" required>
+      </div>
+    </div>
+    <label for="mItem" id="mItemLabel">買った物</label>
+    <input id="mItem" type="text" maxlength="100" autocomplete="off">
+    <div id="mTagBox">
+      <label for="mTag">タグ</label>
+      <select id="mTag"></select>
+    </div>
+    <div id="mFromBox">
+      <label for="mFrom" id="mFromLabel">払った手段</label>
+      <select id="mFrom"></select>
+    </div>
+    <div id="mToBox">
+      <label for="mTo" id="mToLabel">入った口座</label>
+      <select id="mTo"></select>
+    </div>
+    <div id="mCycleBox">
+      <label for="mCycle">周期</label>
+      <select id="mCycle"><option value="month">毎月</option><option value="year">毎年</option></select>
+    </div>
+    <div id="mSalaryBox" hidden>
+      <p id="mSalaryInfo" class="hint"></p>
+      <label for="mNote">差の理由など（なくてもOK）</label>
+      <input id="mNote" type="text" maxlength="200" autocomplete="off" placeholder="例：交通費が入った">
+    </div>
+    <p id="mWarn" class="hint warn" hidden></p>
+    <div class="acts">
+      <button id="moneyDelete" type="button" class="danger">削除</button>
+      <button id="moneyCancel" type="button">キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 時間割（曜日×時限の表） -->
+<dialog id="ttDialog" class="wide">
+  <div class="ttbar">
+    <h2>時間割</h2>
+    <button id="ttClose" type="button" class="small">閉じる</button>
+  </div>
+  <p id="ttTerm" class="hint"></p>
+  <div id="ttGrid"></div>
+  <p class="hint">マスを押すと授業を登録・編集できます。時限の時刻と学期は「設定」で変えられます</p>
+</dialog>
+
+<!-- 授業の登録・編集 -->
+<dialog id="classDialog">
+  <form id="classForm" method="dialog">
+    <h2 id="classHead">授業</h2>
+    <p id="classWhen" class="hint"></p>
+    <label for="cTitle">授業名</label>
+    <input id="cTitle" type="text" maxlength="60" required autocomplete="off">
+    <div class="row2">
+      <div><label for="cTeacher">先生</label><input id="cTeacher" type="text" maxlength="40" autocomplete="off"></div>
+      <div><label for="cRoom">教室</label><input id="cRoom" type="text" maxlength="40" autocomplete="off"></div>
+    </div>
+    <div class="row2">
+      <div>
+        <label for="cSpan">続けて何コマ</label>
+        <select id="cSpan"><option value="1">1コマ</option><option value="2">2コマ</option><option value="3">3コマ</option></select>
+      </div>
+      <div>
+        <label for="cAttend">出席</label>
+        <select id="cAttend"><option value="must">毎回出る</option><option value="free">出なくていい</option></select>
+      </div>
+    </div>
+    <div id="cLimitBox">
+      <label for="cLimit">休める回数の上限（なくてもOK）</label>
+      <input id="cLimit" type="number" inputmode="numeric" min="0" max="30" step="1" placeholder="例：4">
+    </div>
+    <label for="cGrade">評価の基準</label>
+    <input id="cGrade" type="text" maxlength="100" autocomplete="off" placeholder="例：レポート40%・テスト60%">
+    <label for="cUrl">シラバスのURL</label>
+    <input id="cUrl" type="url" maxlength="300" autocomplete="off" placeholder="https://">
+    <label for="cMemo">メモ</label>
+    <textarea id="cMemo" rows="3" maxlength="1000"></textarea>
+    <div class="acts">
+      <button id="classDelete" type="button" class="danger">削除</button>
+      <button id="classCancel" type="button">キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 授業の概要（授業を押すと開く） -->
+<dialog id="classInfo">
+  <div id="classInfoBox"></div>
+</dialog>
+
+<!-- 月1回の残高合わせ -->
+<dialog id="balDialog">
+  <form id="balForm" method="dialog">
+    <h2>残高合わせ</h2>
+    <p class="hint">各口座の今の本当の残高を入れると、アプリの残高との差を「調整」として記録します（空欄の口座はそのまま）</p>
+    <div id="balRows"></div>
+    <div class="acts">
+      <button id="balCancel" type="button">キャンセル</button>
+      <button type="submit" class="primary">記録する</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 共有スペース：候補日の編集ダイアログ（追加画面でも同じフォームを使う） -->
 <dialog id="dateDialog">
   <form id="dateForm" method="dialog">
@@ -328,7 +488,7 @@
 <!-- 検索 -->
 <dialog id="searchDialog" class="searchdlg">
   <div class="searchbar">
-    <input id="searchInput" type="search" placeholder="タスク・予定・メモをさがす" aria-label="検索" autocomplete="off">
+    <input id="searchInput" type="search" placeholder="タスク・予定・授業・メモ・お金をさがす" aria-label="検索" autocomplete="off">
     <button id="searchClose" type="button" class="small">閉じる</button>
   </div>
   <div id="searchResults"></div>
@@ -349,6 +509,6 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="app.js?v=20261215-5"></script>
+<script type="module" src="app.js?v=20261218-1"></script>
 </body>
 </html>

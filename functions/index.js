@@ -74,7 +74,7 @@ function onItemWritten(col) {
 }
 exports.onTaskWritten = onItemWritten("tasks");
 exports.onEventWritten = onItemWritten("events");
-exports.onMemoWritten = onItemWritten("memos");
+exports.onAlertWritten = onItemWritten("alerts"); // お知らせ（サブスクの支払日の前日・引き落としの残高不足）
 
 // Discord のチャット上のボタン・コマンドを受け取る（Discord の「Interactions Endpoint URL」に、この関数のURLを入れる）
 // あわせて、Discord の中で開く画面（アクティビティ）からの通信も受け取る（/token, /state, /marks, /memo-save, /memo-delete）

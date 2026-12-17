@@ -127,7 +127,7 @@ function nextDue(due, t) {
 function timeLabel(ev) {
   if (!ev.start) return "終日";
   if (!ev.end) return ev.start;
-  return ev.end <= ev.start && ev.kind === "shift" ? `${ev.start}〜翌${ev.end}` : `${ev.start}〜${ev.end}`;
+  return ev.end <= ev.start && (ev.job === true || ev.kind === "shift") ? `${ev.start}〜翌${ev.end}` : `${ev.start}〜${ev.end}`;
 }
 function saveError(e) {
   console.error(e);
@@ -175,6 +175,9 @@ onAuthStateChanged(auth, (user) => {
   tasks = new Map();
   events = new Map();
   memos = new Map();
+  classes = new Map(); accounts = new Map(); cards = new Map(); money = new Map(); subs = new Map(); alerts = new Map();
+  settings = {}; settingsLoaded = false;
+  for (const k of Object.keys(loaded)) loaded[k] = false;
   currentUser = user;
   stopShared();
   setPaused(null);
@@ -208,9 +211,44 @@ onAuthStateChanged(auth, (user) => {
   unsubs.push(onSnapshot(eventsCol, (snap) => {
     events = new Map();
     snap.forEach((d) => events.set(d.id, d.data()));
+    loaded.events = true;
     renderAll();
     advanceRecurring();
+    migrateShifts();
+    scheduleAuto();
   }, onErr));
+  // 設定（バイト・時間割・家計簿）
+  unsubs.push(onSnapshot(doc(db, "users", user.uid, "settings", "main"), (snap) => {
+    settings = snap.exists() ? snap.data() : {};
+    settingsLoaded = true;
+    seedMoney();
+    migrateShifts();
+    renderAll();
+    if (view === "settings" && !$("#settingsBox").contains(document.activeElement)) renderSettings();
+    scheduleAuto();
+  }, onErr));
+  // 授業・口座・カード・お金の記録・サブスク・お知らせ
+  for (const [name, setter] of [
+    ["classes", (m) => { classes = m; }], ["accounts", (m) => { accounts = m; }], ["cards", (m) => { cards = m; }],
+    ["money", (m) => { money = m; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }]
+  ]) {
+    unsubs.push(onSnapshot(collection(db, "users", user.uid, name), (snap) => {
+      const m = new Map();
+      snap.forEach((d) => m.set(d.id, d.data()));
+      setter(m);
+      if (name in loaded) loaded[name] = true;
+      if (name === "accounts" || name === "cards") seedMoney();
+      renderAll();
+      if (view === "settings" && (name === "accounts" || name === "cards") && !$("#settingsBox").contains(document.activeElement)) renderSettings();
+      if (name === "classes") {
+        if ($("#ttDialog").open) renderTimetable();
+        // 開いているフォームの「授業」の選択肢を作り直す（選んでいたものはそのまま）
+        fillClassSelect($("#itemTest"), $("#itemTest").value, "テストではない");
+        fillClassSelect($("#itemClass"), $("#itemClass").value, "結びつけない");
+      }
+      if (name !== "alerts") scheduleAuto();
+    }, onErr));
+  }
   unsubs.push(onSnapshot(memosCol, (snap) => {
     memos = new Map();
     snap.forEach((d) => memos.set(d.id, d.data()));
@@ -295,18 +333,23 @@ function setPaused(st) {
 }
 
 function renderAll() {
+  refreshBillDays();
   renderTasks();
+  renderHome();
   renderSchedule();
   renderCalendar();
   renderMemos();
+  renderMoney();
 }
 
 // ---------- 下のタブ ----------
 const VIEWS = {
-  tasks: { main: "#tasksView", tab: "#tabTasks", title: "タスク" },
-  sched: { main: "#schedView", tab: "#tabSched", title: "スケジュール" },
-  add: { main: "#addView", tab: "#tabAdd", title: "追加" },
+  home: { main: "#homeView", tab: "#tabHome", title: "ホーム" },
   cal: { main: "#calView", tab: "#tabCal", title: "カレンダー" },
+  sched: { main: "#schedView", tab: "#tabCal", title: "カレンダー" }, // 1日／7日の表示もカレンダーのタブ
+  add: { main: "#addView", tab: "#tabAdd", title: "追加" },
+  money: { main: "#moneyView", tab: "#tabMoney", title: "家計簿" },
+  settings: { main: "#settingsView", tab: null, title: "設定" },
   memo: { main: "#memoView", tab: "#tabMemo", title: "メモ" },
   board: { main: "#boardView", tab: "#tabMemo", title: "Claude × Muse" }, // メモタブの長押しで開く
   // 共有スペース
@@ -316,23 +359,32 @@ const VIEWS = {
 };
 let mode = "personal"; // "personal"（個人）または "shared"（共有スペース）
 let sdEdit = false; // 日程調整：「変更する」を押している間だけ○△×を変えられる（うっかり触っても変わらない）
-let view = VIEWS[store.get("planner.view")] && !VIEWS[store.get("planner.view")].shared ? store.get("planner.view") : "tasks";
+const savedView = store.get("planner.view") === "tasks" ? "home" : store.get("planner.view"); // 以前の「タスク」はホームへ
+let view = VIEWS[savedView] && !VIEWS[savedView].shared ? savedView : "home";
 function showView(v) {
   if (v !== "sdates") sdEdit = false; // 画面を離れたら、変更できない状態に戻す
   view = v;
   if (v !== "add") store.set(mode === "shared" ? "planner.sview" : "planner.view", v);
   for (const [key, x] of Object.entries(VIEWS)) {
     $(x.main).hidden = key !== v;
-    $(x.tab).removeAttribute("aria-current");
+    if (x.tab) $(x.tab).removeAttribute("aria-current");
   }
-  $(VIEWS[v].tab).setAttribute("aria-current", "page");
+  if (VIEWS[v].tab) $(VIEWS[v].tab).setAttribute("aria-current", "page");
+  if (v === "cal" || v === "sched") store.set("planner.calView", v);
+  if (v === "money") renderMoney(true);
   $("#viewTitle").textContent = VIEWS[v].title;
   window.scrollTo(0, 0);
 }
-$("#tabTasks").onclick = () => { showView("tasks"); syncWeekFromBtn(); };
-$("#tabSched").onclick = () => { showView("sched"); syncWeekFromBtn(); renderSchedule(); };
+$("#tabHome").onclick = () => { showView("home"); syncWeekFromBtn(); renderHome(); };
 $("#tabAdd").onclick = () => { showView("add"); syncWeekFromBtn(); openAdd(null); };
-$("#tabCal").onclick = () => { showView("cal"); syncWeekFromBtn(); };
+// カレンダーのタブ：月・週（カレンダー）と 1日・7日（スケジュール）のうち、最後に見ていたもの
+$("#tabCal").onclick = () => {
+  const v = store.get("planner.calView") === "sched" ? "sched" : "cal";
+  showView(v);
+  syncWeekFromBtn();
+  if (v === "sched") renderSchedule(); else renderCalendar();
+};
+$("#tabMoney").onclick = () => { showView("money"); syncWeekFromBtn(); };
 $("#tabSDates").onclick = () => { showView("sdates"); renderSDates(); };
 $("#tabSMemo").onclick = () => showView("smemo");
 $("#tabSMembers").onclick = () => showView("smembers");
@@ -342,7 +394,7 @@ if (new URLSearchParams(location.search).get("view") === "board") {
   view = "board";
   history.replaceState(null, "", location.pathname + location.hash);
 }
-showView(view);
+// 最初の画面の表示は、すべての部品を読み込んだあと（このファイルの最後）で行う
 
 // ---------- タスク ----------
 
@@ -431,7 +483,7 @@ function taskRow(id, t, today) {
   return li;
 }
 const openTasks = new Set(); // チェックリストを開いているタスク
-const colCls = (e) => " col-" + (COLORS.includes(e.color) ? e.color : e.kind === "shift" ? "orange" : "blue");
+const colCls = (e) => " col-" + (COLORS.includes(e.color) ? e.color : isJob(e) ? "orange" : e.test ? "red" : "blue") + (isJob(e) ? " job" : "") + (e.test ? " test" : "");
 
 const createdMs = (t) => (t.createdAt && t.createdAt.toMillis ? t.createdAt.toMillis() : Number.MAX_SAFE_INTEGER);
 
@@ -558,44 +610,24 @@ function advanceRecurring() {
   }
 }
 
-// シフトの時間と給料（深夜 22時〜翌5時 は 1.25倍）
-function shiftPay(e) {
-  const s = toMin(e.start), e0 = toMin(e.end);
-  const end = e0 <= s ? e0 + 1440 : e0;
-  const span = end - s;
-  const worked = Math.max(0, span - (Number(e.breakMin) || 0));
-  let night = 0;
-  for (const [a, b] of [[0, 300], [1320, 1740], [2760, 2880]]) night += Math.max(0, Math.min(end, b) - Math.max(s, a));
-  night = Math.min(night, worked); // 休憩は深夜以外の時間から引いたものとして計算
-  const wage = Number(e.wage) || 0;
-  return { worked, night, pay: Math.round((wage * worked) / 60 + (wage * 0.25 * night) / 60), hasWage: e.wage != null };
-}
+// その月のバイトの回数・時間・給料の見込み（時給・休憩は設定のもの）
 function renderShiftSum(year, month) {
   const box = $("#shiftSum");
-  let n = 0, worked = 0, pay = 0, noWage = 0;
-  const last = new Date(year, month + 1, 0).getDate();
-  for (let day = 1; day <= last; day++) {
-    const key = ymd(new Date(year, month, day));
-    for (const [, e] of events) {
-      if (e.kind !== "shift" || !e.start || !e.end || !occursOn(e, key)) continue;
-      const r = shiftPay(e);
-      n++; worked += r.worked; pay += r.pay;
-      if (!r.hasWage) noWage++;
-    }
-  }
-  box.hidden = n === 0;
-  if (!n) return;
+  const js = jobsIn(year, month);
+  box.hidden = js.length === 0;
+  if (!js.length) return;
   box.textContent = "";
+  const worked = js.reduce((a, x) => a + x.worked, 0), pay = js.reduce((a, x) => a + x.pay, 0);
   const h = Math.floor(worked / 60), m = worked % 60;
-  box.append(el("span", "sslabel", `${month + 1}月のシフト`), el("span", "ssval", `${n}回・${h}時間${m ? `${m}分` : ""}`),
-    el("span", "sspay", `見込み ¥${pay.toLocaleString("ja-JP")}`));
-  box.append(el("span", "ssnote", noWage ? `時給が入っていないシフトが${noWage}回あります` : "深夜（22時〜翌5時）は1.25倍で計算"));
+  box.append(el("span", "sslabel", `${month + 1}月のバイト`), el("span", "ssval", `${js.length}回・${h}時間${m ? `${m}分` : ""}`),
+    el("span", "sspay", cfg.wage() == null ? "時給が未設定" : `見込み ${yen(pay)}`));
+  const pd = paydayOf(year, month + 1);
+  box.append(el("span", "ssnote", cfg.wage() == null ? "設定で時給と休憩を入れると、給料の見込みが出ます" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。深夜（22時〜翌5時）は1.25倍で計算`));
 }
 
 function renderCalendar() {
   const today = ymd(new Date());
-  $("#modeMonth").setAttribute("aria-pressed", String(calMode === "month"));
-  $("#modeWeek").setAttribute("aria-pressed", String(calMode === "week"));
+  syncCalSwitch();
   syncWeekFromBtn();
   const grid = $("#calGrid");
   grid.textContent = "";
@@ -620,14 +652,19 @@ function renderCalendar() {
       if (d.getDay() === 0) cell.classList.add("sun");
       if (d.getDay() === 6) cell.classList.add("sat");
       const { evs, tks } = itemsOn(key);
-      cell.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日 予定${evs.length}件 タスク${tks.length}件`);
+      const cls = classesOn(key).filter((x) => !x.free && !x.absent);
+      const mon = moneyOn(key);
+      cell.setAttribute("aria-label", `${d.getMonth() + 1}月${d.getDate()}日 予定${evs.length}件 タスク${tks.length}件${cls.length ? ` 授業${cls.length}コマ` : ""}${mon.spent ? ` 支出${mon.spent}円` : ""}`);
       cell.append(el("span", "num", String(d.getDate())));
       const chips = [
-        ...evs.map(([, e]) => chip(e.title, "ev" + colCls(e))),
+        ...evs.map(([, e]) => chip(evLabel(e), "ev" + colCls(e))),
         ...tks.map(([, t]) => chip(t.title, "tk" + (t.done ? " done" : "")))
       ];
       chips.slice(0, 2).forEach((c) => cell.append(c));
       if (chips.length > 2) cell.append(el("span", "more", `+${chips.length - 2}`));
+      if (cls.length) cell.append(el("span", "clscnt", `📚${cls.length}`));
+      const mm = moneyMarks(key);
+      if (mm) cell.append(mm);
       cell.onclick = () => openDay(key);
       grid.append(cell);
     }
@@ -656,20 +693,38 @@ function renderCalendar() {
 
 // ある日の予定とタスクの一覧
 function dayList(day, today) {
-  const { evs, tks } = itemsOn(day);
+  const { tks } = itemsOn(day);
   const ul = el("ul");
-  for (const [id, e] of evs) {
+  const items = todayItems(day);
+  for (const it of items) {
+    if (it.kind === "class") {
+      const li = el("li", "item cls" + (it.x.free ? " free" : "") + (it.x.absent ? " absent" : ""));
+      const body = el("button", "body");
+      body.type = "button";
+      body.setAttribute("aria-label", `授業「${it.x.c.title}」（押すと概要・長押しで休むなど）`);
+      body.append(el("span", "time", it.label), el("span", "title", `📚 ${it.x.c.title}${it.x.absent ? "（休み）" : ""}`));
+      body.onclick = () => openClassInfo(it.id, day);
+      longPress(body, () => classMenu(it.id, day));
+      li.append(body);
+      ul.append(li);
+      continue;
+    }
+    const e = it.e, id = it.id;
     const li = el("li", "item event" + colCls(e));
     const body = el("button", "body");
     body.type = "button";
     body.setAttribute("aria-label", `予定「${e.title}」（長押しで編集・削除）`);
-    body.append(el("span", "time", timeLabel(e)), el("span", "title", e.title || ""));
+    body.append(el("span", "time", timeLabel(e)), el("span", "title", evLabel(e)));
     longPress(body, () => itemMenu("event", id, day));
     li.append(body);
     ul.append(li);
   }
   for (const [id, t] of tks) ul.append(taskRow(id, t, today));
-  if (!evs.length && !tks.length) ul.append(el("li", "none", "予定なし"));
+  const mon = moneyOn(day);
+  if (mon.spent || billDays.has(day) || mon.salary) {
+    ul.append(el("li", "mline", [mon.salary ? "💰 給料" : "", billDays.has(day) ? `💳 引き落とし ${yen(billDays.get(day))}` : "", mon.spent ? `支出 ${yen(mon.spent)}（${mon.n}件）` : ""].filter(Boolean).join("　")));
+  }
+  if (!items.length && !tks.length) ul.append(el("li", "none", "予定なし"));
   return ul;
 }
 
@@ -677,6 +732,7 @@ function dayList(day, today) {
 // 0〜24時を画面の高さにぴったり収めるので、スクロールしなくても1日が全部見える
 let schedDay = ymd(new Date()); // スケジュールで表示している日（7日表示では最初の日）
 let schedRange = store.get("planner.schedRange") === "week" ? "week" : "day";
+let dayMoneyOpen = false;
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
 const pad2 = (n) => String(n).padStart(2, "0");
 const pct = (min) => `${(min / 1440) * 100}%`;
@@ -697,11 +753,28 @@ function moveSched(dir) {
 $("#schedPrev").onclick = () => moveSched(-1);
 $("#schedNext").onclick = () => moveSched(1);
 $("#schedToday").onclick = () => { schedDay = ymd(new Date()); renderSchedule(); };
-$("#schedWeek").onclick = () => {
-  schedRange = schedRange === "week" ? "day" : "week";
-  store.set("planner.schedRange", schedRange);
-  renderSchedule();
-};
+// 月・週・1日・7日の切り替え（カレンダーとスケジュールの両方の画面の上にある）
+for (const b of document.querySelectorAll(".calsw [data-cv]")) {
+  b.addEventListener("click", () => {
+    const cv = b.dataset.cv;
+    if (cv === "month" || cv === "week") {
+      showView("cal");
+      setMode(cv);
+      syncWeekFromBtn();
+    } else {
+      schedRange = cv === "days7" ? "week" : "day";
+      store.set("planner.schedRange", schedRange);
+      if (view !== "sched") schedDay = selected;
+      showView("sched");
+      syncWeekFromBtn();
+      renderSchedule();
+    }
+  });
+}
+function syncCalSwitch() {
+  const cur = view === "sched" ? (schedRange === "week" ? "days7" : "day") : calMode;
+  for (const b of document.querySelectorAll(".calsw [data-cv]")) b.setAttribute("aria-pressed", String(b.dataset.cv === cur));
+}
 
 // ある日の、時刻のある予定・タスクを、重なりを考えて横に並べる
 function timedItems(key) {
@@ -711,8 +784,8 @@ function timedItems(key) {
     if (!e.start) continue;
     const s = toMin(e.start);
     const end = e.end ? toMin(e.end) : s + 60;
-    // シフトの日またぎは、その日の24時までを表示する
-    const endMin = e.end && e.end <= e.start && e.kind === "shift" ? 1440 : end;
+    // バイトの日またぎは、その日の24時までを表示する
+    const endMin = e.end && e.end <= e.start && isJob(e) ? 1440 : end;
     items.push({ kind: "event", id, it: e, s, e: Math.max(endMin, s + 20) });
   }
   for (const [id, t] of tks) {
@@ -720,6 +793,7 @@ function timedItems(key) {
     const s = toMin(t.dueTime);
     items.push({ kind: "task", id, it: t, s, e: Math.min(s + 25, 1440) });
   }
+  for (const x of classesOn(key)) items.push({ kind: "class", id: x.id, it: x.c, x, s: toMin(x.start), e: Math.max(toMin(x.end), toMin(x.start) + 20) });
   items.sort((a, b) => a.s - b.s || b.e - a.e);
   let group = [], cols = [], groupEnd = -1;
   const flush = () => { group.forEach((x) => { x.n = cols.length; }); group = []; cols = []; };
@@ -772,7 +846,7 @@ function renderSchedule() {
   const dl = (d) => `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
   const dEnd = parseYmd(days[days.length - 1]);
   $("#schedLabel").textContent = week ? `${d0.getMonth() + 1}/${d0.getDate()}〜${dEnd.getMonth() + 1}/${dEnd.getDate()}` : dl(d0);
-  $("#schedWeek").setAttribute("aria-pressed", String(week));
+  syncCalSwitch();
   $("#schedPrev").setAttribute("aria-label", week ? "前の7日" : "前の日");
   $("#schedNext").setAttribute("aria-label", week ? "次の7日" : "次の日");
   grid.className = "day" + (week ? " wk" : "");
@@ -812,6 +886,19 @@ function renderSchedule() {
     else allList.append(el("span", "anone", "なし"));
     allDay.append(allList);
     grid.append(allDay);
+    // その日のお金（支出の一覧は押すと開く）
+    const mon = moneyOn(schedDay);
+    const marks = [mon.salary ? "💰 給料" : "", billDays.has(schedDay) ? `💳 引き落とし ${yen(billDays.get(schedDay))}` : ""].filter(Boolean).join("　");
+    if (mon.spent || marks) {
+      const det = el("details", "dmoney");
+      if (dayMoneyOpen) det.open = true;
+      det.addEventListener("toggle", () => { dayMoneyOpen = det.open; fitSchedule(); });
+      det.append(el("summary", null, `${marks}${marks && mon.spent ? "　" : ""}${mon.spent ? `その日の支出 ${yen(mon.spent)}（${mon.n}件）` : ""}`));
+      const ul = el("ul");
+      for (const [id, r] of mon.list) ul.append(moneyRow(id, r));
+      det.append(ul);
+      grid.append(det);
+    }
   }
 
   // 時間の目盛り
@@ -828,6 +915,24 @@ function renderSchedule() {
     const col = el("div", "col" + (key === today ? " today" : ""));
     for (const x of timedItems(key)) {
       const isEv = x.kind === "event";
+      if (x.kind === "class") {
+        const b = el("button", "blk cls" + (x.x.free ? " free" : "") + (x.x.absent ? " absent" : ""));
+        b.type = "button";
+        b.style.top = pct(x.s);
+        b.style.height = `calc(${pct(x.e - x.s)} - 1px)`;
+        b.style.left = `calc(100% * ${x.col} / ${x.n} + 1px)`;
+        b.style.width = `calc(100% / ${x.n} - 2px)`;
+        const when = `${x.x.start}〜${x.x.end}`;
+        const name = `📚 ${x.it.title}${x.x.absent ? "（休み）" : ""}`;
+        b.title = `${when} ${name}`;
+        b.setAttribute("aria-label", `${when} ${name}（押すと概要・長押しで休むなど）`);
+        if (week) b.append(el("span", "btitle", name));
+        else b.append(el("span", "btime", when), el("span", "btitle", name + (x.it.room ? `　${x.it.room}` : "")));
+        b.onclick = () => openClassInfo(x.id, key);
+        longPress(b, () => classMenu(x.id, key));
+        col.append(b);
+        continue;
+      }
       const b = el("button", "blk " + (isEv ? "ev" + colCls(x.it) : "tk" + (x.it.done ? " done" : "")));
       b.type = "button";
       b.style.top = pct(x.s);
@@ -837,8 +942,9 @@ function renderSchedule() {
       const when = isEv ? timeLabel(x.it) : `${x.it.dueTime} 締切`;
       b.title = `${when} ${x.it.title || ""}`;
       b.setAttribute("aria-label", `${when} ${x.it.title || ""}（長押しで編集・削除）`);
-      if (week) b.append(el("span", "btitle", x.it.title || ""));
-      else b.append(el("span", "btime", when), el("span", "btitle", x.it.title || ""));
+      const name = isEv ? evLabel(x.it) : x.it.title || "";
+      if (week) b.append(el("span", "btitle", name));
+      else b.append(el("span", "btime", when), el("span", "btitle", name));
       longPress(b, () => itemMenu(isEv ? "event" : "task", x.id, key));
       col.append(b);
     }
@@ -923,8 +1029,8 @@ $("#weekFrom").onclick = () => {
 };
 syncWeekFromBtn();
 
-// ---------- タスク・予定・シフトのフォーム（追加画面と編集ダイアログで共通） ----------
-// kind: "task" | "event" | "shift"（シフトは予定の一種として events に保存する）
+// ---------- タスク・予定のフォーム（追加画面と編集ダイアログで共通） ----------
+// kind: "task" | "event"（バイトは予定に job: true の印、テストは授業に結びついた予定 test: true）
 // mode: "add"（追加画面の中）または "edit"（編集ダイアログ）
 let dlg = { kind: "task", id: null, mode: "add" };
 const COLORS = ["blue", "green", "orange", "red", "purple", "gray"];
@@ -955,15 +1061,16 @@ const DEFAULT_OFFS = ["60", "5"];
 
 function setKind(kind) {
   dlg.kind = kind;
-  const isTask = kind === "task", isShift = kind === "shift";
-  $("#itemTitleLabel").textContent = isShift ? "バイト先" : isTask ? "やること" : "予定";
-  $("#itemTitle").placeholder = isShift ? "例：カフェ" : isTask ? "例：レポート提出" : "例：ゼミ";
-  $("#itemDateLabel").textContent = isTask ? "期限（空欄なら期限なし）" : isShift ? "日付（はじめの日）" : "日付（はじめの日）";
+  const isTask = kind === "task";
+  $("#itemTitleLabel").textContent = isTask ? "やること" : "予定";
+  $("#itemTitle").placeholder = isTask ? "例：レポート提出" : "例：ゼミ";
+  $("#itemDateLabel").textContent = isTask ? "期限（空欄なら期限なし）" : "日付（はじめの日）";
   $("#itemDate").required = !isTask;
   $("#timeBox").hidden = isTask;
-  $("#allDayLabel").hidden = isShift;
   $("#dueTimeBox").hidden = !isTask;
-  $("#shiftBox").hidden = !isShift;
+  $("#jobBox").hidden = isTask;
+  $("#testBox").hidden = isTask;
+  $("#classLinkBox").hidden = !isTask;
   $("#colorBox").hidden = isTask;
   $("#subtaskBox").hidden = !isTask;
   $("#bulkLabel").hidden = !(isTask && dlg.mode === "add");
@@ -982,14 +1089,26 @@ function syncBulk() {
 }
 $("#itemBulkOn").onchange = () => { syncBulk(); (dlg.kind === "task" && $("#itemBulkOn").checked ? $("#itemBulk") : $("#itemTitle")).focus(); };
 function syncAllDay() {
-  if (dlg.kind === "shift") $("#itemAllDay").checked = false;
+  const job = dlg.kind === "event" && $("#itemJob").checked;
+  if (job) $("#itemAllDay").checked = false;
+  $("#allDayLabel").hidden = job;
+  $("#jobHint").hidden = !job;
   $("#timeRow").hidden = $("#itemAllDay").checked;
   syncNotifyHint();
 }
+$("#itemJob").addEventListener("change", () => {
+  if ($("#itemJob").checked && !dlg.id) setColor("orange");
+  syncAllDay();
+});
+// テスト：前日の夜9時に1回だけ通知する（通知のタイミングは選ばない）
+$("#itemTest").addEventListener("change", syncNotifyHint);
 $("#itemAllDay").onchange = syncAllDay;
 // 時刻がないと通知できないので、そのときは切り替えを押せなくする
 function syncNotifyHint() {
   const isTask = dlg.kind === "task";
+  const isTest = !isTask && !!$("#itemTest").value;
+  $("#notifyBox").hidden = isTest;
+  $("#testHint").hidden = !isTest;
   const hasTime = !!(isTask
     ? $("#itemDueTime").value // タスクは時刻だけでもOK（日付は今日になる）
     : $("#itemDate").value && !$("#itemAllDay").checked && $("#itemStart").value);
@@ -1022,21 +1141,21 @@ $("#itemRepeat").onchange = syncRepeat;
 function fillItemForm(kind, id, presetDate) {
   const isTask = kind === "task";
   const data = id ? (isTask ? tasks.get(id) : events.get(id)) : null;
+  $("#itemJob").checked = !!(data && !isTask && isJob(data));
+  fillClassSelect($("#itemTest"), data && !isTask && data.test ? data.classId : "", "テストではない");
+  fillClassSelect($("#itemClass"), data && isTask ? data.classId : "", "結びつけない");
   setKind(kind);
-  $("#itemHead").textContent = kind === "shift" ? "シフトを編集" : isTask ? "タスクを編集" : "予定を編集";
+  $("#itemHead").textContent = isTask ? "タスクを編集" : "予定を編集";
   $("#itemHead").hidden = dlg.mode === "add";
   $("#itemDelete").hidden = !id;
   $("#itemCancel").hidden = dlg.mode === "add";
-  const lastShift = (() => { try { return JSON.parse(store.get("planner.lastShift") || "{}"); } catch { return {}; } })();
-  $("#itemTitle").value = data ? data.title || "" : kind === "shift" ? lastShift.title || "バイト" : "";
+  $("#itemTitle").value = data ? data.title || "" : "";
   $("#itemDate").value = data ? (isTask ? data.due : data.date) || "" : presetDate || "";
   $("#itemAllDay").checked = data && !isTask ? !data.start : false;
-  $("#itemStart").value = data && !isTask ? data.start || "" : kind === "shift" ? lastShift.start || "" : "";
-  $("#itemEnd").value = data && !isTask ? data.end || "" : kind === "shift" ? lastShift.end || "" : "";
+  $("#itemStart").value = data && !isTask ? data.start || "" : "";
+  $("#itemEnd").value = data && !isTask ? data.end || "" : "";
   $("#itemDueTime").value = data && isTask ? data.dueTime || "" : "";
-  $("#itemBreak").value = String(data && data.breakMin != null ? data.breakMin : kind === "shift" ? lastShift.breakMin || 0 : 0);
-  $("#itemWage").value = data && data.wage != null ? String(data.wage) : kind === "shift" && lastShift.wage ? String(lastShift.wage) : "";
-  setColor(data && COLORS.includes(data.color) ? data.color : kind === "shift" ? lastShift.color || "orange" : "blue");
+  setColor(data && COLORS.includes(data.color) ? data.color : "blue");
   $("#itemRepeat").value = data && REPEAT[data.repeat] ? data.repeat : "";
   setDays(data && Array.isArray(data.repeatDays) ? data.repeatDays : []);
   $("#itemEvery").value = String(data && data.repeatEvery ? data.repeatEvery : 1);
@@ -1051,7 +1170,6 @@ function fillItemForm(kind, id, presetDate) {
 
 // 編集ダイアログを開く（長押しメニューから）
 function openDialog(kind, id) {
-  if (kind !== "task" && events.get(id) && events.get(id).kind === "shift") kind = "shift";
   dlg = { kind, id, mode: "edit" };
   $("#itemDialog").append($("#itemForm"));
   fillItemForm(kind, id);
@@ -1094,29 +1212,31 @@ $("#itemForm").addEventListener("submit", (e) => {
   const opts = $("#itemNotify").checked ? selectedOffs() : [];
   if (kind !== "task") {
     if (!date) { toast("日付を入れてください"); return; }
-    const isShift = kind === "shift";
-    const allDay = !isShift && $("#itemAllDay").checked;
+    const isJobEv = $("#itemJob").checked;
+    const testOf = $("#itemTest").value || null;
+    const allDay = !isJobEv && $("#itemAllDay").checked;
     let start = allDay ? null : $("#itemStart").value || null;
     let end = allDay ? null : $("#itemEnd").value || null;
-    if (isShift && (!start || !end)) { toast("シフトの開始と終了の時刻を入れてください"); return; }
+    if (isJobEv && (!start || !end)) { toast("バイトの開始と終了の時刻を入れてください"); return; }
     if (!start) end = null; // 開始なしは終日あつかい
-    if (!isShift && start && end && end < start) { toast("終了時刻が開始時刻より前になっています"); return; }
+    if (!isJobEv && start && end && end < start) { toast("終了時刻が開始時刻より前になっています"); return; }
     const old = dlg.id ? events.get(dlg.id) : null;
     const rep = readRepeat(date, old);
     if (!rep.ok) return;
     const notify = !!start && $("#itemNotify").checked && opts.length > 0;
     const data = {
       title, date, start, end, color: selectedColor(), ...rep.data,
-      notify, notifyOpts: opts, offsets: offsetsFor(opts, start)
+      notify, notifyOpts: opts, offsets: offsetsFor(opts, start),
+      job: isJobEv, test: !!testOf, classId: testOf
     };
     data.rec = !!data.repeat; // 繰り返しの予定（サーバーが通知の時刻を次の回へ進める）
     data.at = data.repeat ? nextOccurrenceAt({ ...data, skip: old && old.skip }, Date.now()) : atOf(date, start);
-    if (isShift) {
-      const breakMin = Math.max(0, Math.min(600, Math.round(Number($("#itemBreak").value) || 0)));
-      const wage = $("#itemWage").value === "" ? null : Math.max(0, Math.min(100000, Math.round(Number($("#itemWage").value) || 0)));
-      Object.assign(data, { kind: "shift", breakMin, wage });
-      store.set("planner.lastShift", JSON.stringify({ title, start, end, breakMin, wage, color: data.color }));
+    if (testOf) {
+      // テストは前日の夜9時に1回だけ（時刻がなければ朝9時のテストとして数える）
+      const tt = start || "09:00";
+      Object.assign(data, { notify: true, notifyOpts: ["eve"], offsets: offsetsFor(["eve"], tt), at: atOf(date, tt), rec: false });
     }
+    if (old && old.kind === "shift") Object.assign(data, { kind: deleteField(), wage: deleteField(), breakMin: deleteField() });
     if (dlg.id) updateDoc(doc(eventsCol, dlg.id), data).catch(saveError);
     else addDoc(eventsCol, { ...data, createdAt: serverTimestamp() }).catch(saveError);
   } else {
@@ -1132,13 +1252,13 @@ $("#itemForm").addEventListener("submit", (e) => {
     const data = {
       title, due: date, dueTime, notify: !!dueTime && $("#itemNotify").checked && opts.length > 0,
       notifyOpts: opts, offsets: offsetsFor(opts, dueTime), at: atOf(date, dueTime), subtasks, ...rep.data,
-      note: $("#itemNote").value.trim().slice(0, 1000)
+      note: $("#itemNote").value.trim().slice(0, 1000), classId: $("#itemClass").value || null
     };
     if (dlg.id) updateDoc(doc(tasksCol, dlg.id), data).catch(saveError);
     else for (const t of bulk || [title]) addDoc(tasksCol, { ...data, title: t, done: false, createdAt: serverTimestamp() }).catch(saveError);
   }
   if (dlg.mode === "add") {
-    toast(bulk ? `${bulk.length}件のタスクを追加しました` : `${kind === "shift" ? "シフト" : kind === "event" ? "予定" : "タスク"}を追加しました`);
+    toast(bulk ? `${bulk.length}件のタスクを追加しました` : `${kind === "event" ? ($("#itemJob").checked ? "バイト" : "予定") : "タスク"}を追加しました`);
     fillItemForm(kind, null, kind === "task" ? "" : date);
     $("#itemTitle").focus();
   } else {
@@ -1150,14 +1270,14 @@ function deleteItem(kind, id, day) {
   const it = kind === "task" ? tasks.get(id) : events.get(id);
   // 繰り返しの予定は「この日だけ」か「すべての回」かを選ぶ
   if (kind !== "task" && it && it.repeat && day) {
-    const what = it.kind === "shift" ? "シフト" : "予定";
+    const what = isJob(it) ? "バイト" : "予定";
     choose(`この${what}を削除します`, [
       { label: `この日（${dueLabel(day)}）だけ削除`, fn: () => skipDay(id, day) },
       { label: "すべての回を削除", cls: "danger", fn: () => deleteDoc(doc(eventsCol, id)).catch(saveError) }
     ]);
     return false;
   }
-  const what = kind === "task" ? "タスク" : it && it.kind === "shift" ? "シフト" : "予定";
+  const what = kind === "task" ? "タスク" : it && isJob(it) ? "バイト" : "予定";
   const rec = kind !== "task" && it && it.repeat ? "\n繰り返しの予定は、すべての回が消えます。" : "";
   if (!confirm(`この${what}を削除しますか？（元に戻せません）${rec}`)) return false;
   deleteDoc(doc(kind === "task" ? tasksCol : eventsCol, id)).catch(saveError);
@@ -1288,12 +1408,12 @@ $("#memoDelete").onclick = () => {
 };
 
 // ---------- 追加画面（追加はここだけ） ----------
-// 個人: タスク・予定・メモ。共有スペース: 候補日・メモ（メンバーは Discord から自動で入る）
-const FORMS = [["#itemForm", "#itemDialog"], ["#memoForm", "#memoDialog"], ["#dateForm", "#dateDialog"]];
-const ADD_BTN = { task: "#addKindTask", event: "#addKindEvent", shift: "#addKindShift", memo: "#addKindMemo", date: "#addKindDate" };
+// 個人: タスク・予定・お金・メモ。共有スペース: 候補日・メモ（メンバーは Discord から自動で入る）
+const FORMS = [["#itemForm", "#itemDialog"], ["#memoForm", "#memoDialog"], ["#dateForm", "#dateDialog"], ["#moneyForm", "#moneyDialog"]];
+const ADD_BTN = { task: "#addKindTask", event: "#addKindEvent", money: "#addKindMoney", memo: "#addKindMemo", date: "#addKindDate" };
 let addKind = null;
 function addKinds() {
-  if (mode !== "shared") return ["task", "event", "shift", "memo"];
+  if (mode !== "shared") return ["task", "event", "money", "memo"];
   return ["date", "memo"];
 }
 function openAdd(kind) {
@@ -1309,8 +1429,12 @@ function openAdd(kind) {
   $("#addKind").hidden = kinds.length < 2;
   const host = $("#addHost");
   for (const [f, d] of FORMS) if ($(f).parentElement === host) $(d).append($(f));
-  host.querySelectorAll(".addmsg").forEach((e) => e.remove());
-  if (kind === "memo") {
+  host.querySelectorAll(".addmsg, .ttopen").forEach((e) => e.remove());
+  if (kind === "money") {
+    host.append($("#moneyForm"));
+    mdl = { id: null, mode: "add", type: "expense", sub: false };
+    fillMoneyForm(null, false);
+  } else if (kind === "memo") {
     host.append($("#memoForm"));
     mdlg = { id: null, mode: "add", scope: mode === "shared" ? "shared" : "personal" };
     fillMemoForm(null);
@@ -1319,6 +1443,13 @@ function openAdd(kind) {
     ddlg = { id: null, mode: "add" };
     fillDateForm(null);
   } else {
+    if (kind === "event") {
+      // 時間割：曜日×時限の表で授業をまとめて登録
+      const tb = el("button", "small wide ttopen", "📚 時間割（曜日×時限の表で授業を登録）");
+      tb.type = "button";
+      tb.onclick = openTimetable;
+      host.append(tb);
+    }
     host.append($("#itemForm"));
     dlg = { kind, id: null, mode: "add" };
     fillItemForm(kind, null, kind === "task" ? "" : ymd(new Date()));
@@ -1491,13 +1622,14 @@ function setAppMode(m) {
   syncThemeColor();
   for (const b of document.querySelectorAll(".tabbar [data-mode]")) b.hidden = b.dataset.mode !== m;
   $("#searchBtn").hidden = sharedOn;
+  $("#settingsBtn").hidden = sharedOn;
   $("#sharedBtn").setAttribute("aria-pressed", String(sharedOn));
   $("#sharedBtn").textContent = sharedOn ? "個人にもどる" : "共有スペース";
   if (sharedOn && currentUser) startShared({ sid: currentUser.uid });
   const key = sharedOn ? "planner.sview" : "planner.view";
   const saved = store.get(key);
   const ok = (v) => VIEWS[v] && !!VIEWS[v].shared === sharedOn && v !== "add";
-  showView(ok(saved) ? saved : sharedOn ? "sdates" : "tasks");
+  showView(ok(saved) ? saved : sharedOn ? "sdates" : "home");
   syncWeekFromBtn();
   syncNotifyBtn();
   if (sharedOn) renderShared();
@@ -2003,7 +2135,1285 @@ function memberMenu(id) {
   });
 }
 
-// ---------- 検索（タスク・予定・メモ） ----------
+// ---------- 設定（バイト・時間割・家計簿）。users/{uid}/settings/main に1つだけ保存する ----------
+const DEFAULT_PERIODS = [
+  { s: "09:00", e: "10:30" }, { s: "10:40", e: "12:10" }, { s: "13:00", e: "14:30" },
+  { s: "14:40", e: "16:10" }, { s: "16:20", e: "17:50" }, { s: "18:00", e: "19:30" }
+];
+const DEFAULT_TAGS = ["遊び", "外食", "課金", "食費", "交通", "日用品", "その他"];
+let settings = {};
+let settingsLoaded = false;
+const cfg = {
+  wage: () => (settings.wage == null || settings.wage === "" || !Number.isFinite(Number(settings.wage)) ? null : Number(settings.wage)),
+  breaks: () => (Array.isArray(settings.breaks) ? settings.breaks.filter((b) => b && Number(b.h) > 0 && Number(b.m) >= 0) : []),
+  periods: () => (Array.isArray(settings.periods) && settings.periods.length ? settings.periods : DEFAULT_PERIODS),
+  term: () => settings.term || {},
+  tags: () => (Array.isArray(settings.tags) && settings.tags.length ? settings.tags : DEFAULT_TAGS)
+};
+const userDoc = (...p) => doc(db, "users", currentUser.uid, ...p);
+const userCol = (name) => collection(db, "users", currentUser.uid, name);
+function saveSettings(upd) {
+  if (!currentUser) return Promise.resolve();
+  return setDoc(userDoc("settings", "main"), upd, { merge: true }).catch(saveError);
+}
+const md = (key) => { const d = parseYmd(key); return `${d.getMonth() + 1}/${d.getDate()}`; };
+const clampDay = (y, m, d) => Math.min(d, new Date(y, m + 1, 0).getDate()); // m は 0 始まり（12 以上でも次の年として扱える）
+const isWeekend = (d) => d.getDay() === 0 || d.getDay() === 6;
+
+// ---------- バイト（予定に「バイト」の印。時給・休憩は設定で1回だけ） ----------
+const isJob = (e) => e.job === true || e.kind === "shift";
+// 休憩：「◯時間以上なら◯分」のうち、当てはまる一番長いもの
+function breakFor(spanMin) {
+  let m = 0;
+  for (const b of cfg.breaks()) if (spanMin >= Number(b.h) * 60 && Number(b.m) > m) m = Number(b.m);
+  return m;
+}
+// 働いた時間と給料（深夜 22時〜翌5時 は 1.25倍。休憩は深夜以外の時間から引いたものとして計算）
+function jobPay(e) {
+  if (!e.start || !e.end) return { worked: 0, night: 0, pay: 0 };
+  const s = toMin(e.start), e0 = toMin(e.end);
+  const end = e0 <= s ? e0 + 1440 : e0;
+  const span = end - s;
+  const worked = Math.max(0, span - breakFor(span));
+  let night = 0;
+  for (const [a, b] of [[0, 300], [1320, 1740], [2760, 2880]]) night += Math.max(0, Math.min(end, b) - Math.max(s, a));
+  night = Math.min(night, worked);
+  const wage = cfg.wage() || 0;
+  return { worked, night, pay: Math.round((wage * worked) / 60 + (wage * 0.25 * night) / 60) };
+}
+// その月のバイト（繰り返しも1回ずつ数える）
+function jobsIn(year, month) {
+  const out = [];
+  const last = new Date(year, month + 1, 0).getDate();
+  for (let d = 1; d <= last; d++) {
+    const key = ymd(new Date(year, month, d));
+    for (const [id, e] of events) if (isJob(e) && e.start && e.end && occursOn(e, key)) out.push({ id, e, day: key, ...jobPay(e) });
+  }
+  return out;
+}
+// 以前のシフト（kind: "shift"）は、バイトの印の付いた普通の予定に変える（時給は設定の初期値に）
+const migratingShift = new Set();
+function migrateShifts() {
+  if (!settingsLoaded || !eventsCol) return;
+  const list = [...events].filter(([id, e]) => e.kind === "shift" && !migratingShift.has(id));
+  if (!list.length) return;
+  const wage = list.map(([, e]) => e.wage).find((w) => w != null && w !== "");
+  const upd = {};
+  if (cfg.wage() == null && wage != null) upd.wage = Number(wage);
+  // 休憩：以前のシフトの休憩を「（そのシフトの長さ）以上なら◯分」として引きつぐ
+  const withBrk = list.map(([, e]) => e).find((e) => Number(e.breakMin) > 0 && e.start && e.end);
+  if (!cfg.breaks().length && withBrk) {
+    const s0 = toMin(withBrk.start), e0 = toMin(withBrk.end);
+    const span = (e0 <= s0 ? e0 + 1440 : e0) - s0;
+    upd.breaks = [{ h: Math.max(0.5, Math.floor(span / 30) / 2), m: Number(withBrk.breakMin) }];
+  }
+  for (const [id] of list) migratingShift.add(id);
+  setTimeout(() => {
+    if (Object.keys(upd).length) saveSettings(upd);
+    for (const [id] of list) {
+      updateDoc(doc(eventsCol, id), { job: true, kind: deleteField(), wage: deleteField(), breakMin: deleteField() })
+        .catch(saveError).finally(() => migratingShift.delete(id));
+    }
+    toast(`シフト${list.length}件を「バイト」の印の付いた予定に変えました`);
+  }, 0);
+}
+
+// ---------- 時間割・授業 ----------
+let classes = new Map();
+const ATTEND = { must: "毎回出る", free: "出なくていい" };
+function classTime(c) {
+  const ps = cfg.periods();
+  const a = ps[c.period - 1];
+  const b = ps[Math.min(ps.length, c.period + (Number(c.span) || 1) - 1) - 1];
+  return a && b ? { start: a.s, end: b.e } : null;
+}
+const classOn = (c, day) => !!(c.termStart && c.termEnd && day >= c.termStart && day <= c.termEnd && parseYmd(day).getDay() === c.day);
+function classesOn(day) {
+  const out = [];
+  for (const [id, c] of classes) {
+    if (!classOn(c, day)) continue;
+    const t = classTime(c);
+    if (!t) continue;
+    out.push({ id, c, day, ...t, absent: Array.isArray(c.skip) && c.skip.includes(day), free: c.attend === "free" });
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
+const periodLabel = (c) => `${WEEK[c.day]}${c.period}限${(Number(c.span) || 1) > 1 ? `〜${c.period + Number(c.span) - 1}限` : ""}`;
+// 今の学期の授業（設定の学期と重なるもの）
+function termClasses() {
+  const t = cfg.term();
+  return [...classes].filter(([, c]) => !t.start || !t.end || (c.termEnd >= t.start && c.termStart <= t.end));
+}
+// 欠席の数と、これまでの回数
+function classStats(c) {
+  const today = ymd(new Date());
+  let held = 0;
+  if (c.termStart) {
+    for (let d = parseYmd(c.termStart), i = 0; i < 400 && ymd(d) <= today && ymd(d) <= c.termEnd; d = addDays(d, 1), i++) if (classOn(c, ymd(d))) held++;
+  }
+  const absent = Array.isArray(c.skip) ? c.skip.length : 0;
+  const limit = c.limit != null && c.limit !== "" ? Number(c.limit) : null;
+  return { held, absent, limit, left: limit != null ? limit - absent : null };
+}
+function setAbsent(id, day, on) {
+  const c = classes.get(id);
+  if (!c) return;
+  const skip = new Set(Array.isArray(c.skip) ? c.skip : []);
+  if (on) skip.add(day); else skip.delete(day);
+  updateDoc(doc(userCol("classes"), id), { skip: [...skip].sort() })
+    .then(() => toast(on ? `${dueLabel(day)}は休みにしました（欠席に数えます）` : "休みを取り消しました")).catch(saveError);
+}
+// 授業を押したとき：概要（先生・教室・評価・出席・シラバス・メモ・課題）
+function openClassInfo(id, day) {
+  const c = classes.get(id);
+  if (!c) return;
+  const box = $("#classInfoBox");
+  box.textContent = "";
+  const t = classTime(c);
+  box.append(el("h2", null, `📚 ${c.title}`));
+  box.append(el("p", "hint", `${periodLabel(c)}${t ? ` ${t.start}〜${t.end}` : ""}${c.attend === "free" ? "・出なくていい（空き時間あつかい）" : ""}`));
+  const dl = el("dl", "cinfo");
+  const row = (k, v) => { if (v) dl.append(el("dt", null, k), el("dd", null, v)); };
+  row("先生", c.teacher);
+  row("教室", c.room);
+  row("評価", c.grade);
+  const st = classStats(c);
+  row("出席", c.attend === "free" ? "出なくていい" : `欠席 ${st.absent}回${st.limit != null ? `／上限 ${st.limit}回（${st.left >= 0 ? `あと${st.left}回休める` : `${-st.left}回こえています`}）` : ""}・これまで${st.held}回`);
+  box.append(dl);
+  if (c.url && /^https?:\/\//.test(c.url)) {
+    const a = el("a", "link", "シラバスを開く");
+    a.href = c.url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    box.append(a);
+  }
+  if (c.memo) box.append(el("p", "tnote", c.memo));
+  const linked = [...tasks].filter(([, x]) => x.classId === id).sort((a, b) => (a[1].done - b[1].done) || (a[1].due || "9").localeCompare(b[1].due || "9"));
+  box.append(el("h3", "srh", `課題（${linked.length}）`));
+  const ul = el("ul");
+  const today = ymd(new Date());
+  for (const [tid, x] of linked) ul.append(taskRow(tid, x, today));
+  if (!linked.length) ul.append(el("li", "none", "結びついたタスクはありません（タスクの追加で授業を選べます）"));
+  box.append(ul);
+  const acts = el("div", "acts");
+  if (day && c.attend !== "free") {
+    const absent = Array.isArray(c.skip) && c.skip.includes(day);
+    const b = el("button", "", absent ? `${md(day)}の休みを取り消す` : `${md(day)}は休む`);
+    b.type = "button";
+    b.onclick = () => { $("#classInfo").close(); setAbsent(id, day, !absent); };
+    acts.append(b);
+  }
+  const ed = el("button", "", "編集");
+  ed.type = "button";
+  ed.onclick = () => { $("#classInfo").close(); openClassForm(id); };
+  const cl = el("button", "primary", "閉じる");
+  cl.type = "button";
+  cl.onclick = () => $("#classInfo").close();
+  acts.append(ed, cl);
+  box.append(acts);
+  $("#classInfo").showModal();
+}
+$("#classInfo").addEventListener("click", (e) => { if (e.target === $("#classInfo")) $("#classInfo").close(); });
+// 授業を長押ししたとき
+function classMenu(id, day) {
+  const c = classes.get(id);
+  if (!c) return;
+  const absent = Array.isArray(c.skip) && c.skip.includes(day);
+  const opts = [{ label: "概要を見る", fn: () => openClassInfo(id, day) }];
+  if (c.attend !== "free") opts.push({ label: absent ? `${md(day)}の休みを取り消す` : `${md(day)}は休む（欠席に数える）`, fn: () => setAbsent(id, day, !absent) });
+  opts.push({ label: "授業を編集", fn: () => openClassForm(id) });
+  choose(c.title, opts);
+}
+
+// 時間割（曜日×時限の表）
+function openTimetable() {
+  renderTimetable();
+  $("#ttDialog").showModal();
+}
+$("#ttClose").onclick = () => $("#ttDialog").close();
+function renderTimetable() {
+  const t = cfg.term();
+  const grid = $("#ttGrid");
+  grid.textContent = "";
+  if (!t.start || !t.end) {
+    $("#ttTerm").textContent = "先に「設定」で学期の始まりと終わりの日付を入れてください。その期間だけ毎週表示します。";
+    const b = el("button", "primary", "設定を開く");
+    b.type = "button";
+    b.onclick = () => { $("#ttDialog").close(); openSettings("term"); };
+    grid.append(b);
+    return;
+  }
+  $("#ttTerm").textContent = `学期：${dueLabel(t.start)}〜${dueLabel(t.end)}`;
+  const list = termClasses();
+  const days = [1, 2, 3, 4, 5];
+  if (list.some(([, c]) => c.day === 6)) days.push(6);
+  const ps = cfg.periods();
+  const table = el("div", "tt");
+  table.style.setProperty("--cols", days.length);
+  table.append(el("span", "tth"));
+  for (const d of days) table.append(el("span", "tth", WEEK[d]));
+  const cover = new Map(); // 2コマ続きの授業が入っているマス
+  for (const [id, c] of list) for (let k = 0; k < (Number(c.span) || 1); k++) cover.set(`${c.day}-${c.period + k}`, [id, c, k]);
+  for (let p = 1; p <= ps.length; p++) {
+    const ph = el("span", "ttp");
+    ph.append(el("b", null, `${p}`), el("small", null, ps[p - 1].s));
+    table.append(ph);
+    for (const d of days) {
+      const hit = cover.get(`${d}-${p}`);
+      const b = el("button", "ttc" + (hit ? " on" + (hit[1].attend === "free" ? " free" : "") : ""));
+      b.type = "button";
+      if (hit) {
+        b.append(el("span", "ttn", hit[2] ? "〃" : hit[1].title));
+        if (!hit[2] && hit[1].room) b.append(el("span", "ttr", hit[1].room));
+        b.onclick = () => openClassForm(hit[0]);
+        b.setAttribute("aria-label", `${WEEK[d]}${p}限 ${hit[1].title}（押すと編集）`);
+      } else {
+        b.append(el("span", "ttplus", "＋"));
+        b.onclick = () => openClassForm(null, d, p);
+        b.setAttribute("aria-label", `${WEEK[d]}${p}限に授業を登録`);
+      }
+      table.append(b);
+    }
+  }
+  grid.append(table);
+}
+let cdlg = { id: null, day: 1, period: 1 };
+function openClassForm(id, day, period) {
+  const c = id ? classes.get(id) : null;
+  cdlg = { id, day: c ? c.day : day, period: c ? c.period : period };
+  $("#classHead").textContent = c ? "授業を編集" : "授業を登録";
+  $("#classWhen").textContent = periodLabel({ day: cdlg.day, period: cdlg.period, span: 1 }) + (c ? `（${dueLabel(c.termStart)}〜${dueLabel(c.termEnd)}）` : "");
+  $("#cTitle").value = c ? c.title || "" : "";
+  $("#cTeacher").value = c ? c.teacher || "" : "";
+  $("#cRoom").value = c ? c.room || "" : "";
+  $("#cSpan").value = String(c ? Number(c.span) || 1 : 1);
+  $("#cAttend").value = c && c.attend === "free" ? "free" : "must";
+  $("#cLimit").value = c && c.limit != null ? String(c.limit) : "";
+  $("#cGrade").value = c ? c.grade || "" : "";
+  $("#cUrl").value = c ? c.url || "" : "";
+  $("#cMemo").value = c ? c.memo || "" : "";
+  $("#classDelete").hidden = !c;
+  syncAttend();
+  $("#classDialog").showModal();
+}
+function syncAttend() { $("#cLimitBox").hidden = $("#cAttend").value === "free"; }
+$("#cAttend").onchange = syncAttend;
+$("#classCancel").onclick = () => $("#classDialog").close();
+$("#classForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const title = $("#cTitle").value.trim().slice(0, 60);
+  if (!title) return;
+  const url = $("#cUrl").value.trim().slice(0, 300);
+  if (url && !/^https?:\/\//.test(url)) { toast("シラバスのURLは https:// から入れてください"); return; }
+  const lim = $("#cLimit").value;
+  const data = {
+    title, teacher: $("#cTeacher").value.trim().slice(0, 40), room: $("#cRoom").value.trim().slice(0, 40),
+    span: Number($("#cSpan").value) || 1, attend: $("#cAttend").value === "free" ? "free" : "must",
+    limit: lim === "" ? null : Math.max(0, Math.min(30, Math.round(Number(lim) || 0))),
+    grade: $("#cGrade").value.trim().slice(0, 100), url, memo: $("#cMemo").value.slice(0, 1000)
+  };
+  const per = cdlg.id ? ((classes.get(cdlg.id) || {}).period || 1) : cdlg.period;
+  if (per + data.span - 1 > cfg.periods().length) data.span = 1;
+  if (cdlg.id) updateDoc(doc(userCol("classes"), cdlg.id), data).catch(saveError);
+  else {
+    const t = cfg.term();
+    if (!t.start || !t.end) { toast("先に設定で学期を入れてください"); return; }
+    addDoc(userCol("classes"), { ...data, day: cdlg.day, period: cdlg.period, termStart: t.start, termEnd: t.end, skip: [], createdAt: serverTimestamp() }).catch(saveError);
+  }
+  $("#classDialog").close();
+  toast(`「${title}」を保存しました`);
+});
+$("#classDelete").onclick = () => {
+  if (!cdlg.id || !confirm("この授業を削除しますか？（欠席の記録も消えます。元に戻せません）")) return;
+  deleteDoc(doc(userCol("classes"), cdlg.id)).catch(saveError);
+  $("#classDialog").close();
+};
+// フォームの「授業」の選択肢（今の学期の授業）
+function fillClassSelect(sel, value, emptyLabel) {
+  sel.textContent = "";
+  const o0 = el("option", null, emptyLabel);
+  o0.value = "";
+  sel.append(o0);
+  const list = termClasses().sort((a, b) => a[1].day - b[1].day || a[1].period - b[1].period);
+  if (value && classes.has(value) && !list.some(([id]) => id === value)) list.push([value, classes.get(value)]);
+  for (const [id, c] of list) {
+    const o = el("option", null, `${c.title}（${periodLabel(c)}）`);
+    o.value = id;
+    sel.append(o);
+  }
+  sel.value = value && classes.has(value) ? value : "";
+}
+
+// ---------- 家計簿 ----------
+let accounts = new Map();
+let cards = new Map();
+let money = new Map();
+let subs = new Map();
+let alerts = new Map();
+const loaded = { accounts: false, cards: false, money: false, subs: false, alerts: false, events: false };
+const ACC_KIND = { bank: "銀行", cash: "現金", emoney: "電子マネー" };
+const MT = { expense: "支出", income: "収入", transfer: "振替", adjust: "調整", sub: "サブスク" };
+const byOrder = (a, b) => (Number(a[1].order) || 0) - (Number(b[1].order) || 0) || String(a[1].name).localeCompare(String(b[1].name));
+const refName = (ref) => {
+  if (!ref) return "";
+  const x = (ref.kind === "card" ? cards : accounts).get(ref.id);
+  return x ? x.name : "（消した口座）";
+};
+// はじめて使うときに、口座・カード・タグを用意する（決まった ID なので、2台で同時に開いても重ならない）
+let seededFor = null; // 準備はログインした人ごとに1回だけ（保存の反映を待つあいだに繰り返さない）
+function seedMoney() {
+  if (!settingsLoaded || settings.moneyInit || !currentUser || seededFor === currentUser.uid) return;
+  seededFor = currentUser.uid;
+  const today = ymd(new Date());
+  const acc = [
+    ["acc_shiga", { name: "滋賀銀行", kind: "bank", order: 1 }], ["acc_cash", { name: "現金", kind: "cash", order: 2 }],
+    ["acc_paypay", { name: "PayPay残高", kind: "emoney", order: 3 }], ["acc_famipay", { name: "ファミペイ残高", kind: "emoney", order: 4 }]
+  ];
+  const cds = [
+    ["card_paypay", { name: "PayPayカード", brand: "Visa", cancel: true, memo: "手入力", order: 1 }],
+    ["card_dcard", { name: "dカードゴールドU", brand: "Visa", cancel: true, order: 2 }],
+    ["card_ponta", { name: "ポンタプレミアムプラス", brand: "JCB", quota: 50000, quotaStart: 1, memo: "課金用", order: 3 }],
+    ["card_amazon", { name: "Amazonカード", brand: "Mastercard", order: 4 }]
+  ];
+  settings.moneyInit = true;
+  for (const [id, a] of acc) if (!accounts.has(id)) setDoc(userDoc("accounts", id), { initial: 0, ...a }, { merge: true }).catch(saveError);
+  for (const [id, c] of cds) {
+    if (!cards.has(id)) setDoc(userDoc("cards", id), { closeDay: null, payDay: null, payMonths: 1, payAccount: "acc_shiga", bills: {}, ...c }, { merge: true }).catch(saveError);
+  }
+  saveSettings({ moneyInit: true, moneySince: today, tags: settings.tags || DEFAULT_TAGS });
+}
+
+// 残高（口座）と未払い（カード）。予定の給料と、まだ先の日付の記録は数えない
+function balances(upTo) {
+  const until = upTo || ymd(new Date());
+  const acc = new Map([...accounts].map(([id, a]) => [id, Number(a.initial) || 0]));
+  const debt = new Map([...cards].map(([id]) => [id, 0]));
+  const add = (ref, v) => {
+    if (!ref) return;
+    const m = ref.kind === "card" ? debt : acc;
+    if (m.has(ref.id)) m.set(ref.id, m.get(ref.id) + v);
+  };
+  for (const [, r] of money) {
+    if (r.planned || !r.date || r.date > until) continue;
+    const a = Number(r.amount) || 0;
+    if (r.type === "expense") add(r.from, r.from && r.from.kind === "card" ? a : -a);
+    else if (r.type === "income") add(r.to, a);
+    else if (r.type === "transfer") {
+      add(r.from, r.from && r.from.kind === "card" ? a : -a);
+      add(r.to, r.to && r.to.kind === "card" ? -a : a);
+    } else if (r.type === "adjust") add(r.to, a); // 調整はプラスもマイナスもある
+  }
+  return { acc, debt };
+}
+
+// カードの締め日・引き落とし日から、その支出がいつ引き落とされるか
+function closeDateFor(card, day) {
+  const cd = Number(card.closeDay) || 31;
+  const d = parseYmd(day);
+  let y = d.getFullYear(), m = d.getMonth();
+  let c = new Date(y, m, clampDay(y, m, cd));
+  if (d > c) { m += 1; c = new Date(y, m, clampDay(y, m, cd)); }
+  return c;
+}
+function payDateIn(card, y, m) {
+  let p = new Date(y, m, clampDay(y, m, Number(card.payDay) || 27));
+  while (isWeekend(p)) p = addDays(p, 1); // 土日なら次の平日
+  return p;
+}
+function payDateFor(card, close) { return payDateIn(card, close.getFullYear(), close.getMonth() + (Number(card.payMonths) || 1)); }
+// 引き落としの一覧（予定額は、その期間のカードの支出とチャージを足し上げたもの。確定額が入っていればそれを使う）
+function bills() {
+  const map = new Map();
+  for (const [, r] of money) {
+    if (r.planned || !(r.type === "expense" || r.type === "transfer") || !r.from || r.from.kind !== "card") continue;
+    const card = cards.get(r.from.id);
+    if (!card || !card.closeDay || !card.payDay || !r.date) continue;
+    const pay = payDateFor(card, closeDateFor(card, r.date));
+    const ym = ymd(pay).slice(0, 7);
+    const key = `${r.from.id}_${ym}`;
+    const b = map.get(key) || { key, cardId: r.from.id, ym, payDate: ymd(pay), planned: 0, n: 0 };
+    b.planned += Number(r.amount) || 0;
+    b.n++;
+    map.set(key, b);
+  }
+  for (const [cid, c] of cards) {
+    if (!c.payDay) continue;
+    for (const [ym, v] of Object.entries(c.bills || {})) {
+      const key = `${cid}_${ym}`;
+      if (map.has(key) || v == null) continue;
+      const [y, m] = ym.split("-").map(Number);
+      map.set(key, { key, cardId: cid, ym, payDate: ymd(payDateIn(c, y, m - 1)), planned: 0, n: 0 });
+    }
+  }
+  for (const b of map.values()) {
+    const c = cards.get(b.cardId);
+    const conf = c && c.bills ? c.bills[b.ym] : null;
+    b.confirmed = conf != null && conf !== "" ? Number(conf) : null;
+    b.amount = b.confirmed != null ? b.confirmed : b.planned;
+    b.account = (c && c.payAccount) || "acc_shiga";
+  }
+  return [...map.values()].sort((a, b) => a.payDate.localeCompare(b.payDate) || a.cardId.localeCompare(b.cardId));
+}
+
+// 給料：前の月の1日〜月末に働いた分が、25日（土日なら直前の金曜日）に滋賀銀行へ
+function paydayOf(y, m) {
+  let d = new Date(y, m, 25);
+  if (d.getDay() === 6) d = addDays(d, -1);
+  else if (d.getDay() === 0) d = addDays(d, -2);
+  return d;
+}
+function salaryEstimate(y, m) {
+  const pm = new Date(y, m - 1, 1);
+  const js = jobsIn(pm.getFullYear(), pm.getMonth());
+  return { n: js.length, pay: js.reduce((a, x) => a + x.pay, 0), worked: js.reduce((a, x) => a + x.worked, 0), month: pm.getMonth() + 1 };
+}
+const salaryId = (y, m) => `salary_${y}-${String(m + 1).padStart(2, "0")}`;
+function nextPayday() {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  let p = paydayOf(t.getFullYear(), t.getMonth());
+  if (p < t) p = paydayOf(t.getFullYear(), t.getMonth() + 1);
+  return p;
+}
+
+// サブスクの次の支払日（毎月は同じ日、ない日は月末。毎年は同じ月日）
+function nextCycle(day, cycle, dom) {
+  const d = parseYmd(day);
+  const add = cycle === "year" ? 12 : 1;
+  const y = d.getFullYear(), m = d.getMonth() + add;
+  return ymd(new Date(y, m, clampDay(y, m, dom || d.getDate())));
+}
+
+// アプリを開いたときに、自動の記録をそろえる（サブスクの支払い・給料の入金予定・カードの引き落とし・お知らせ）
+let autoTimer = null;
+function scheduleAuto() {
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(runAuto, 400);
+}
+const autoBusy = new Set();
+function autoSet(id, data) {
+  if (autoBusy.has(id)) return;
+  autoBusy.add(id);
+  setDoc(doc(userCol("money"), id), data, { merge: true }).then(() => { autoBusy.delete(id); scheduleAuto(); }, (e) => { saveError(e); setTimeout(() => autoBusy.delete(id), 60000); });
+}
+function runAuto() {
+  if (!currentUser || !settingsLoaded || !settings.moneyInit || Object.values(loaded).some((x) => !x)) return;
+  const today = ymd(new Date());
+  // サブスク：支払日になったら、そのカードの支出を記録して、次の支払日へ
+  for (const [id, s] of subs) {
+    if (!s.next || s.next > today || autoBusy.has("sub:" + id)) continue;
+    let next = s.next;
+    for (let i = 0; i < 60 && next <= today; i++) {
+      const rid = `sub_${id}_${next}`;
+      if (!money.has(rid)) {
+        autoSet(rid, { type: "expense", date: next, amount: Number(s.amount) || 0, item: s.name || "サブスク", tag: s.tag || "その他", from: s.pay || null, auto: "sub", subId: id, createdAt: serverTimestamp() });
+      }
+      next = nextCycle(next, s.cycle, s.dom);
+    }
+    autoBusy.add("sub:" + id);
+    updateDoc(doc(userCol("subs"), id), { next }).then(() => { autoBusy.delete("sub:" + id); scheduleAuto(); }, (e) => { saveError(e); setTimeout(() => autoBusy.delete("sub:" + id), 60000); });
+  }
+  // 給料の入金予定（見込み額）。まだ入金を入れていなければ、見込み額を新しくする
+  if (cfg.wage() != null) {
+    const t = new Date();
+    for (const off of [-1, 0, 1]) {
+      const y = t.getFullYear(), m = t.getMonth() + off;
+      const pd = paydayOf(y, m);
+      const pdKey = ymd(pd);
+      if (settings.moneySince && pdKey < settings.moneySince) continue;
+      if (off === 1 && pd > addDays(t, 40)) continue;
+      const est = salaryEstimate(pd.getFullYear(), pd.getMonth());
+      const id = salaryId(pd.getFullYear(), pd.getMonth());
+      const r = money.get(id);
+      if (!r && est.pay > 0) {
+        autoSet(id, { type: "income", planned: true, estimate: est.pay, amount: est.pay, date: pdKey, to: { kind: "account", id: "acc_shiga" }, item: `給料（${est.month}月分）`, auto: "salary", createdAt: serverTimestamp() });
+      } else if (r && r.planned && (r.estimate !== est.pay || r.date !== pdKey)) {
+        autoSet(id, { estimate: est.pay, amount: est.pay, date: pdKey });
+      }
+    }
+  }
+  // カードの引き落とし：引き落とし日が来たら、銀行からカードへの振替を記録する（確定額があればその額）
+  const bl = bills();
+  for (const b of bl) {
+    if (b.payDate > today || !b.amount) continue;
+    const id = `bill_${b.key}`;
+    const r = money.get(id);
+    const card = cards.get(b.cardId);
+    if (!r) {
+      autoSet(id, { type: "transfer", date: b.payDate, amount: b.amount, from: { kind: "account", id: b.account }, to: { kind: "card", id: b.cardId }, item: `${card ? card.name : "カード"}の引き落とし`, auto: "bill", createdAt: serverTimestamp() });
+    } else if (!r.manual && Number(r.amount) !== b.amount) {
+      autoSet(id, { amount: b.amount });
+    }
+  }
+  syncAlerts(bl);
+}
+
+// お知らせ（サーバーが前日などに通知する）：サブスクの支払日の前日、引き落としの日に残高が足りなさそうなとき
+function syncAlerts(bl) {
+  const want = new Map();
+  const at9 = (day) => atOf(day, "09:00");
+  for (const [id, s] of subs) {
+    if (!s.next) continue;
+    const card = s.pay && s.pay.kind === "card" ? cards.get(s.pay.id) : null;
+    want.set(`sub_${id}`, {
+      title: "明日はサブスクの支払日です",
+      body: `${s.name} ${yen(s.amount)}（${refName(s.pay)}${card && card.cancel ? "・解約予定のカード" : ""}）`,
+      at: at9(s.next), offsets: [720] // 前日の夜9時
+    });
+  }
+  const today = ymd(new Date());
+  const { acc } = balances();
+  const spent = new Map();
+  for (const b of bl) {
+    if (b.payDate < today || !b.amount) continue;
+    const before = (spent.get(b.account) || 0) + b.amount;
+    spent.set(b.account, before);
+    const left = (acc.get(b.account) || 0) - before;
+    if (left >= 0) continue;
+    const card = cards.get(b.cardId);
+    want.set(`bill_${b.key}`, {
+      title: "引き落としの残高が足りないかも",
+      body: `${md(b.payDate)} ${card ? card.name : "カード"} ${yen(b.amount)}。${refName({ kind: "account", id: b.account })}の残高の見込みは ${yen(left)}`,
+      at: at9(b.payDate), offsets: [2880, 720] // 2日前の朝9時と、前日の夜9時
+    });
+  }
+  for (const [id, a] of want) {
+    const cur = alerts.get(id);
+    const same = cur && cur.title === a.title && cur.body === a.body && cur.at && cur.at.toMillis && cur.at.toMillis() === a.at.toMillis();
+    if (same || autoBusy.has("al:" + id)) continue;
+    autoBusy.add("al:" + id);
+    setDoc(doc(userCol("alerts"), id), { ...a, notify: true, updatedAt: serverTimestamp() }).then(() => { autoBusy.delete("al:" + id); scheduleAuto(); }, (e) => { saveError(e); setTimeout(() => autoBusy.delete("al:" + id), 60000); });
+  }
+  for (const [id] of alerts) {
+    if (want.has(id) || autoBusy.has("al:" + id)) continue;
+    autoBusy.add("al:" + id);
+    deleteDoc(doc(userCol("alerts"), id)).then(() => { autoBusy.delete("al:" + id); scheduleAuto(); }, (e) => { saveError(e); setTimeout(() => autoBusy.delete("al:" + id), 60000); });
+  }
+}
+
+// その日のお金（カレンダーに小さく出す）
+function moneyOn(day) {
+  let spent = 0, n = 0;
+  const list = [];
+  for (const [id, r] of money) {
+    if (r.date !== day) continue;
+    if (r.type === "expense") { spent += Number(r.amount) || 0; n++; list.push([id, r]); }
+  }
+  const salary = [...money].some(([id, r]) => r.auto === "salary" && r.date === day) || false;
+  return { spent, n, list, salary };
+}
+let billDays = new Map();
+function refreshBillDays() {
+  billDays = new Map();
+  for (const b of bills()) { if (!b.amount) continue; billDays.set(b.payDate, (billDays.get(b.payDate) || 0) + b.amount); }
+}
+function moneyMarks(day) {
+  const m = moneyOn(day);
+  const out = el("span", "mmarks");
+  if (m.salary) out.append(el("span", "mk sal", "💰"));
+  if (billDays.has(day)) out.append(el("span", "mk bill", "💳"));
+  if (m.spent) out.append(el("span", "mexp", yen(m.spent)));
+  return out.childNodes.length ? out : null;
+}
+function moneyRow(id, r) {
+  const li = el("li", "item mrec t-" + r.type + (r.planned ? " planned" : ""));
+  const body = el("button", "body");
+  body.type = "button";
+  const left = el("span", "mleft");
+  const what = r.item || MT[r.type];
+  left.append(el("span", "title", what));
+  let sub = "";
+  if (r.type === "expense") sub = `${r.tag || ""}・${refName(r.from)}`;
+  else if (r.type === "income") sub = `${refName(r.to)}${r.planned ? "・見込み（入ったら金額を入れる）" : ""}${r.note ? `・${r.note}` : ""}`;
+  else if (r.type === "transfer") sub = `${refName(r.from)} → ${refName(r.to)}`;
+  else if (r.type === "adjust") sub = `${refName(r.to)}の残高合わせ`;
+  left.append(el("span", "minfo", `${md(r.date)}　${sub}`));
+  const amt = Number(r.amount) || 0;
+  const sign = r.type === "expense" ? "−" : r.type === "income" ? "＋" : r.type === "adjust" ? (amt >= 0 ? "＋" : "−") : "";
+  body.append(left, el("span", "mamt", `${sign}${yen(Math.abs(amt))}`));
+  body.setAttribute("aria-label", `${what} ${yen(amt)}（長押しで編集・削除）`);
+  longPress(body, () => moneyMenu(id));
+  li.append(body);
+  return li;
+}
+function moneyMenu(id) {
+  const r = money.get(id);
+  if (!r) return;
+  openMenu(`${r.item || MT[r.type]} ${yen(r.amount)}`, () => openMoney(id), () => deleteMoney(id));
+}
+function deleteMoney(id) {
+  const r = money.get(id);
+  const auto = r && r.auto ? "\n自動で作られた記録です。消しても、条件がそろうとまた作られることがあります。" : "";
+  if (!confirm(`この記録を削除しますか？（元に戻せません）${auto}`)) return false;
+  deleteDoc(doc(userCol("money"), id)).catch(saveError);
+  return true;
+}
+
+// ---- お金のフォーム（追加画面と編集ダイアログで共通） ----
+let mdl = { id: null, mode: "add", type: "expense", sub: false };
+const mtBtns = [...document.querySelectorAll("#mType [data-mt]")];
+function payOptions(sel, value, { accountsOnly = false, cardsOnly = false } = {}) {
+  sel.textContent = "";
+  const g1 = el("optgroup");
+  g1.label = "口座";
+  if (!cardsOnly) for (const [id, a] of [...accounts].sort(byOrder)) { const o = el("option", null, a.name); o.value = `account:${id}`; g1.append(o); }
+  const g2 = el("optgroup");
+  g2.label = "カード";
+  if (!accountsOnly) for (const [id, c] of [...cards].sort(byOrder)) { const o = el("option", null, c.name + (c.cancel ? "（解約予定）" : "")); o.value = `card:${id}`; g2.append(o); }
+  if (g1.childNodes.length) sel.append(g1);
+  if (g2.childNodes.length) sel.append(g2);
+  if (value) sel.value = `${value.kind}:${value.id}`;
+}
+const readRef = (sel) => { const [kind, id] = (sel.value || "").split(":"); return kind && id ? { kind, id } : null; };
+function setMoneyType(t) {
+  mdl.type = t;
+  for (const b of mtBtns) b.setAttribute("aria-pressed", String(b.dataset.mt === t));
+  const isSub = t === "sub";
+  $("#mTagBox").hidden = !(t === "expense" || isSub);
+  $("#mFromBox").hidden = t === "income";
+  $("#mToBox").hidden = !(t === "income" || t === "transfer");
+  $("#mCycleBox").hidden = !isSub;
+  $("#mItemLabel").textContent = t === "expense" ? "買った物" : isSub ? "サービス名" : "メモ";
+  $("#mItem").placeholder = t === "expense" ? "例：ラーメン" : isSub ? "例：Netflix" : t === "income" ? "例：お小遣い" : "例：PayPayにチャージ";
+  $("#mItem").required = isSub;
+  $("#mDateLabel").textContent = isSub ? "次の支払日" : "日付";
+  $("#mFromLabel").textContent = t === "transfer" ? "どこから" : isSub ? "払うカード" : "払った手段";
+  $("#mToLabel").textContent = t === "transfer" ? "どこへ" : "入った口座";
+  $("#mTypeHint").textContent = t === "transfer" ? "カードの引き落とし・チャージ・ATMで下ろすなど。支出には数えません" : isSub ? "支払日になると、そのカードの支出を自動で記録し、前日の夜9時に通知します" : "";
+  syncMoneyWarn();
+}
+for (const b of mtBtns) {
+  b.onclick = () => {
+    const t = b.dataset.mt;
+    if (mdl.mode === "add" && t !== mdl.type) {
+      // 追加のとき：振替は「滋賀銀行→PayPay残高」、収入は「滋賀銀行」を最初に選んでおく
+      if (t === "transfer") { $("#mFrom").value = "account:acc_shiga"; $("#mTo").value = "account:acc_paypay"; }
+      if (t === "income") $("#mTo").value = "account:acc_shiga";
+    }
+    setMoneyType(t);
+  };
+}
+function syncMoneyWarn() {
+  const w = $("#mWarn");
+  const ref = readRef($("#mFrom"));
+  const card = ref && ref.kind === "card" ? cards.get(ref.id) : null;
+  w.hidden = !(card && card.cancel && (mdl.type === "sub" || mdl.type === "expense"));
+  w.textContent = card && card.cancel ? `「${card.name}」は解約予定のカードです${mdl.type === "sub" ? "。ほかのカードに変えておきましょう" : ""}` : "";
+}
+$("#mFrom").addEventListener("change", syncMoneyWarn);
+function fillTagSelect(value) {
+  const sel = $("#mTag");
+  sel.textContent = "";
+  const tags = cfg.tags();
+  for (const t of tags) { const o = el("option", null, t); o.value = t; sel.append(o); }
+  if (value && !tags.includes(value)) { const o = el("option", null, value); o.value = value; sel.append(o); }
+  sel.value = value || tags[0];
+}
+function fillMoneyForm(id, isSub) {
+  const r = id ? (isSub ? subs.get(id) : money.get(id)) : null;
+  mdl.sub = !!isSub;
+  const type = isSub ? "sub" : r ? r.type : store.get("planner.moneyType") || "expense";
+  const last = (() => { try { return JSON.parse(store.get("planner.lastPay") || "null"); } catch { return null; } })();
+  $("#moneyHead").textContent = isSub ? "サブスクを編集" : r && r.auto === "salary" ? "給料の入金" : "お金の記録を編集";
+  $("#moneyHead").hidden = mdl.mode === "add";
+  $("#moneyDelete").hidden = !id;
+  $("#moneyCancel").hidden = mdl.mode === "add";
+  $("#mAmount").value = r && r.amount != null ? String(r.amount) : "";
+  $("#mDate").value = r ? (isSub ? r.next : r.date) || "" : ymd(new Date());
+  $("#mItem").value = r ? (isSub ? r.name : r.item) || "" : "";
+  fillTagSelect(r ? r.tag : null);
+  payOptions($("#mFrom"), r ? (isSub ? r.pay : r.from) : last, type === "transfer" ? {} : {});
+  payOptions($("#mTo"), r ? r.to : { kind: "account", id: "acc_shiga" }, type === "income" ? { accountsOnly: true } : {});
+  if (!r && type === "transfer") { $("#mFrom").value = "account:acc_shiga"; $("#mTo").value = "account:acc_paypay"; }
+  $("#mCycle").value = r && r.cycle === "year" ? "year" : "month";
+  // 種類の切り替え：編集のときは、サブスクとそれ以外は行き来できない
+  for (const b of mtBtns) {
+    const isSubBtn = b.dataset.mt === "sub";
+    b.hidden = mdl.mode === "edit" && (isSub ? !isSubBtn : isSubBtn || (r && r.type === "adjust"));
+  }
+  $("#mType").hidden = !!(r && (r.type === "adjust" || isSub));
+  const sal = r && r.auto === "salary";
+  $("#mSalaryBox").hidden = !sal;
+  if (sal) {
+    $("#mSalaryInfo").textContent = `見込み ${yen(r.estimate)}。振り込まれた金額と入金日を入れてください（見込みとの差：${yen((Number(r.amount) || 0) - (Number(r.estimate) || 0))}）`;
+    $("#mNote").value = r.note || "";
+  }
+  setMoneyType(type === "adjust" ? "income" : type);
+  if (r && r.type === "adjust") { $("#mTypeHint").textContent = "残高合わせの調整です（マイナスの金額も入れられます）"; $("#mAmount").min = "-100000000"; } else $("#mAmount").min = "1";
+}
+function openMoney(id, isSub) {
+  mdl = { id, mode: "edit", type: "expense", sub: !!isSub };
+  $("#moneyDialog").append($("#moneyForm"));
+  fillMoneyForm(id, isSub);
+  $("#moneyDialog").showModal();
+}
+$("#mAmount").addEventListener("input", () => {
+  const r = mdl.id && !mdl.sub ? money.get(mdl.id) : null;
+  if (r && r.auto === "salary") $("#mSalaryInfo").textContent = `見込み ${yen(r.estimate)}。振り込まれた金額と入金日を入れてください（見込みとの差：${yen((Number($("#mAmount").value) || 0) - (Number(r.estimate) || 0))}）`;
+});
+$("#moneyCancel").onclick = () => $("#moneyDialog").close();
+$("#moneyDelete").onclick = () => {
+  if (!mdl.id) return;
+  if (mdl.sub) {
+    if (!confirm("このサブスクを削除しますか？（これまでの支出の記録は残ります）")) return;
+    deleteDoc(doc(userCol("subs"), mdl.id)).catch(saveError);
+    $("#moneyDialog").close();
+  } else if (deleteMoney(mdl.id)) $("#moneyDialog").close();
+};
+$("#moneyForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const t = mdl.type;
+  const old = mdl.id && !mdl.sub ? money.get(mdl.id) : null;
+  const isAdj = old && old.type === "adjust";
+  const amount = Math.round(Number($("#mAmount").value));
+  if (!Number.isFinite(amount) || (!isAdj && amount <= 0)) { toast("金額を入れてください"); return; }
+  const date = $("#mDate").value;
+  if (!date) { toast("日付を入れてください"); return; }
+  const item = $("#mItem").value.trim().slice(0, 100);
+  const from = readRef($("#mFrom")), to = readRef($("#mTo"));
+  if (t === "sub") {
+    if (!item) { toast("サービス名を入れてください"); return; }
+    if (!from) { toast("払うカードを選んでください"); return; }
+    const data = { name: item, amount, next: date, dom: parseYmd(date).getDate(), cycle: $("#mCycle").value === "year" ? "year" : "month", pay: from, tag: $("#mTag").value || "その他" };
+    if (mdl.id) updateDoc(doc(userCol("subs"), mdl.id), data).catch(saveError);
+    else addDoc(userCol("subs"), { ...data, createdAt: serverTimestamp() }).catch(saveError);
+  } else {
+    const data = { type: isAdj ? "adjust" : t, amount, date, item };
+    if (t === "expense") Object.assign(data, { tag: $("#mTag").value || "その他", from, to: null });
+    if (t === "income" || isAdj) Object.assign(data, { to, from: null });
+    if (t === "transfer") {
+      if (!from || !to) { toast("どこからどこへかを選んでください"); return; }
+      if (from.kind === to.kind && from.id === to.id) { toast("同じところどうしの振替はできません"); return; }
+      Object.assign(data, { from, to });
+    }
+    if (old && old.auto === "salary") Object.assign(data, { planned: false, note: $("#mNote").value.trim().slice(0, 200) });
+    if (old && old.auto === "bill") data.manual = true; // 手で直した引き落としは、自動で上書きしない
+    if (t === "expense" && from) store.set("planner.lastPay", JSON.stringify(from));
+    if (!mdl.id) store.set("planner.moneyType", t);
+    if (mdl.id) updateDoc(doc(userCol("money"), mdl.id), data).catch(saveError);
+    else addDoc(userCol("money"), { ...data, createdAt: serverTimestamp() }).catch(saveError);
+  }
+  if (mdl.mode === "add") {
+    toast(`${MT[t]}を記録しました`);
+    fillMoneyForm(null, false);
+    if (t === "sub") setMoneyType("sub");
+    $("#mAmount").focus();
+  } else $("#moneyDialog").close();
+});
+
+// ---- 残高合わせ ----
+$("#balCancel").onclick = () => $("#balDialog").close();
+function openBalance() {
+  const box = $("#balRows");
+  box.textContent = "";
+  const { acc } = balances();
+  for (const [id, a] of [...accounts].sort(byOrder)) {
+    const row = el("div", "balrow");
+    const lab = el("label", null, `${a.name}（アプリ：${yen(acc.get(id) || 0)}）`);
+    lab.htmlFor = `bal_${id}`;
+    const inp = el("input");
+    inp.type = "number";
+    inp.inputMode = "numeric";
+    inp.id = `bal_${id}`;
+    inp.dataset.acc = id;
+    inp.placeholder = "本当の残高";
+    row.append(lab, inp);
+    box.append(row);
+  }
+  $("#balDialog").showModal();
+}
+$("#balForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const { acc } = balances();
+  const today = ymd(new Date());
+  let n = 0;
+  for (const inp of $("#balRows").querySelectorAll("input[data-acc]")) {
+    if (inp.value === "") continue;
+    const id = inp.dataset.acc;
+    const diff = Math.round(Number(inp.value)) - (acc.get(id) || 0);
+    if (!Number.isFinite(diff) || diff === 0) continue;
+    addDoc(userCol("money"), { type: "adjust", amount: diff, date: today, to: { kind: "account", id }, item: "残高合わせ", createdAt: serverTimestamp() }).catch(saveError);
+    n++;
+  }
+  $("#balDialog").close();
+  toast(n ? `${n}件の差を記録しました` : "差はありませんでした");
+});
+
+// ---- 家計簿の画面 ----
+let moneyMonth = new Date(); moneyMonth.setDate(1); moneyMonth.setHours(0, 0, 0, 0);
+$("#moneyPrev").onclick = () => { moneyMonth = new Date(moneyMonth.getFullYear(), moneyMonth.getMonth() - 1, 1); renderMoney(true); };
+$("#moneyNext").onclick = () => { moneyMonth = new Date(moneyMonth.getFullYear(), moneyMonth.getMonth() + 1, 1); renderMoney(true); };
+$("#moneyThis").onclick = () => { moneyMonth = new Date(); moneyMonth.setDate(1); moneyMonth.setHours(0, 0, 0, 0); renderMoney(true); };
+const ymKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+function monthSpend(ym) {
+  const byTag = new Map(), byPay = new Map();
+  let total = 0, income = 0;
+  for (const [, r] of money) {
+    if (!r.date || !r.date.startsWith(ym) || r.planned) continue;
+    const a = Number(r.amount) || 0;
+    if (r.type === "expense") {
+      total += a;
+      byTag.set(r.tag || "その他", (byTag.get(r.tag || "その他") || 0) + a);
+      const k = refName(r.from) || "？";
+      byPay.set(k, (byPay.get(k) || 0) + a);
+    } else if (r.type === "income") income += a;
+  }
+  return { total, income, byTag, byPay };
+}
+function bars(map, total) {
+  const ul = el("ul", "bars");
+  for (const [k, v] of [...map].sort((a, b) => b[1] - a[1])) {
+    const li = el("li");
+    li.append(el("span", "bk", k));
+    const bar = el("span", "bb");
+    const fill = el("span", "bf");
+    fill.style.width = `${total ? Math.max(2, Math.round((v / total) * 100)) : 0}%`;
+    bar.append(fill);
+    li.append(bar, el("span", "bv", yen(v)));
+    ul.append(li);
+  }
+  return ul;
+}
+function section(title, cls) {
+  const s = el("section", "msec" + (cls ? " " + cls : ""));
+  s.append(el("h2", "hh", title));
+  return s;
+}
+function pontaBox(card, id) {
+  const qs = Number(card.quotaStart) || 1;
+  const t = new Date();
+  const y = t.getMonth() + 1 >= qs ? t.getFullYear() : t.getFullYear() - 1;
+  const start = ymd(new Date(y, qs - 1, 1)), end = ymd(new Date(y + 1, qs - 1, 0));
+  let used = 0;
+  for (const [, r] of money) {
+    if (r.planned || !(r.type === "expense" || r.type === "transfer") || !r.from || r.from.kind !== "card" || r.from.id !== id) continue;
+    if (r.date >= start && r.date <= end) used += Number(r.amount) || 0;
+  }
+  const quota = Number(card.quota) || 0;
+  const left = Math.max(0, quota - used);
+  const endD = parseYmd(end);
+  const months = (endD.getFullYear() - t.getFullYear()) * 12 + endD.getMonth() - t.getMonth() + 1;
+  const box = el("div", "quota");
+  box.append(el("p", "qh", `${card.name}：${md(start)}〜${md(end)}で ${yen(quota)}`));
+  const bar = el("div", "qbar");
+  const fill = el("span", "qfill" + (used >= quota ? " done" : ""));
+  fill.style.width = `${quota ? Math.min(100, Math.round((used / quota) * 100)) : 0}%`;
+  bar.append(fill);
+  box.append(bar);
+  box.append(el("p", "hint", used >= quota ? `達成しました（${yen(used)}）` : `${yen(used)} 使用・あと ${yen(left)}（残り${months}か月なら、月 ${yen(Math.ceil(left / Math.max(1, months)))}）`));
+  return box;
+}
+function renderMoney(force) {
+  const box = $("#moneyBox");
+  if (!box || (!force && view !== "money")) return;
+  if (!force && box.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // 入力中は描き直さない
+  box.textContent = "";
+  $("#moneyLabel").textContent = `${moneyMonth.getFullYear()}年${moneyMonth.getMonth() + 1}月`;
+  if (!settings.moneyInit) { box.append(el("p", "empty", "家計簿を準備しています…")); return; }
+  const ym = ymKey(moneyMonth);
+  const prev = ymKey(new Date(moneyMonth.getFullYear(), moneyMonth.getMonth() - 1, 1));
+  const cur = monthSpend(ym), pv = monthSpend(prev);
+  // 今月のまとめ
+  const sum = section(`${moneyMonth.getMonth() + 1}月の支出`);
+  const big = el("p", "bigyen", yen(cur.total));
+  const diff = cur.total - pv.total;
+  sum.append(big, el("p", "hint", `前の月 ${yen(pv.total)}（${diff >= 0 ? "＋" : "−"}${yen(Math.abs(diff))}）・収入 ${yen(cur.income)}`));
+  if (cur.byTag.size) { sum.append(el("h3", "srh", "タグごと")); sum.append(bars(cur.byTag, cur.total)); }
+  if (cur.byPay.size) { sum.append(el("h3", "srh", "払った手段ごと（カードごと）")); sum.append(bars(cur.byPay, cur.total)); }
+  box.append(sum);
+  // 残高
+  const bal = section("残高");
+  const { acc, debt } = balances();
+  const ul = el("ul", "kv");
+  let tot = 0;
+  for (const [id, a] of [...accounts].sort(byOrder)) {
+    const v = acc.get(id) || 0;
+    tot += v;
+    const li = el("li");
+    li.append(el("span", null, a.name), el("b", v < 0 ? "neg" : "", yen(v)));
+    ul.append(li);
+  }
+  const lt = el("li", "total");
+  lt.append(el("span", null, "合計"), el("b", null, yen(tot)));
+  ul.append(lt);
+  bal.append(ul);
+  const dsum = [...debt.values()].reduce((a, b) => a + b, 0);
+  if (dsum) bal.append(el("p", "hint", `カードの未払い（これから引き落とされる分）：${yen(dsum)}`));
+  const bb = el("button", "small", "残高合わせ（月1回）");
+  bb.type = "button";
+  bb.onclick = openBalance;
+  bal.append(bb);
+  box.append(bal);
+  // カードの引き落とし
+  const bl = bills();
+  const cs = section("カードの引き落とし");
+  const today = ymd(new Date());
+  const shown = bl.filter((b) => b.ym === ym || (b.payDate >= today && b.payDate <= ymd(addDays(new Date(), 62))));
+  const unset = [...cards].filter(([, c]) => !c.closeDay || !c.payDay);
+  if (unset.length) cs.append(el("p", "hint", `締め日・引き落とし日が未設定：${unset.map(([, c]) => c.name).join("・")}（設定で入れると予定額が出ます）`));
+  const bul = el("ul", "list");
+  for (const b of shown) {
+    const c = cards.get(b.cardId);
+    const li = el("li", "item bill");
+    const top = el("div", "billtop");
+    top.append(el("span", "title", `${dueLabel(b.payDate)} ${c ? c.name : ""}${c && c.cancel ? "（解約予定）" : ""}`), el("b", null, yen(b.amount)));
+    li.append(top);
+    const row = el("div", "billrow");
+    row.append(el("span", "hint", `予定 ${yen(b.planned)}（${b.n}件）`));
+    const inp = el("input");
+    inp.type = "number";
+    inp.inputMode = "numeric";
+    inp.placeholder = "確定額";
+    inp.value = b.confirmed != null ? String(b.confirmed) : "";
+    inp.setAttribute("aria-label", `${c ? c.name : ""}の${b.ym}の確定額`);
+    const sv = el("button", "small", "確定");
+    sv.type = "button";
+    sv.onclick = () => {
+      const v = inp.value === "" ? null : Math.round(Number(inp.value));
+      updateDoc(doc(userCol("cards"), b.cardId), { [`bills.${b.ym}`]: v == null ? deleteField() : v })
+        .then(() => toast(v == null ? "確定額を消しました" : `確定額を保存しました（予定との差 ${yen(v - b.planned)}）`)).catch(saveError);
+    };
+    row.append(inp, sv);
+    li.append(row);
+    if (b.confirmed != null && b.confirmed !== b.planned) li.append(el("p", "hint warn", `予定との差 ${yen(b.confirmed - b.planned)}（記録漏れがないか確かめましょう）`));
+    bul.append(li);
+  }
+  if (!shown.length) bul.append(el("li", "none", "この期間の引き落としはありません"));
+  cs.append(bul);
+  // 解約予定のカード
+  for (const [id, c] of cards) {
+    if (!c.cancel) continue;
+    const last = bl.filter((b) => b.cardId === id && b.payDate >= today).pop();
+    const usedBy = [...subs].filter(([, s]) => s.pay && s.pay.kind === "card" && s.pay.id === id);
+    cs.append(el("p", "hint" + (usedBy.length ? " warn" : ""), `${c.name}は解約予定${last ? `（最後の引き落とし ${dueLabel(last.payDate)} ${yen(last.amount)}）` : ""}${usedBy.length ? `。このカードで払っているサブスク：${usedBy.map(([, s]) => s.name).join("・")}` : ""}`));
+  }
+  box.append(cs);
+  // ノルマ
+  const qc = [...cards].filter(([, c]) => Number(c.quota) > 0);
+  if (qc.length) {
+    const qs = section("カードの年間ノルマ");
+    for (const [id, c] of qc) qs.append(pontaBox(c, id));
+    box.append(qs);
+  }
+  // サブスク
+  const ss = section("サブスク");
+  const sl = [...subs].sort((a, b) => (a[1].next || "").localeCompare(b[1].next || ""));
+  let monthly = 0;
+  const sul = el("ul", "list");
+  for (const [id, s] of sl) {
+    monthly += s.cycle === "year" ? (Number(s.amount) || 0) / 12 : Number(s.amount) || 0;
+    const card = s.pay && s.pay.kind === "card" ? cards.get(s.pay.id) : null;
+    const li = el("li", "item");
+    const b = el("button", "body");
+    b.type = "button";
+    const left = el("span", "mleft");
+    left.append(el("span", "title", s.name), el("span", "minfo", `次 ${s.next ? dueLabel(s.next) : "？"}・${refName(s.pay)}${card && card.cancel ? "（⚠解約予定）" : ""}`));
+    b.append(left, el("span", "mamt", `${yen(s.amount)}/${s.cycle === "year" ? "年" : "月"}`));
+    longPress(b, () => openMenu(s.name, () => openMoney(id, true), () => {
+      if (!confirm("このサブスクを削除しますか？（これまでの支出の記録は残ります）")) return;
+      deleteDoc(doc(userCol("subs"), id)).catch(saveError);
+    }));
+    li.append(b);
+    sul.append(li);
+  }
+  if (!sl.length) sul.append(el("li", "none", "サブスクはありません（「追加」→「お金」→「サブスク」で登録）"));
+  ss.append(el("p", "hint", `月あたり 約${yen(Math.round(monthly))}`), sul);
+  box.append(ss);
+  // 記録
+  const rs = section(`${moneyMonth.getMonth() + 1}月の記録`);
+  const recs = [...money].filter(([, r]) => r.date && r.date.startsWith(ym)).sort((a, b) => b[1].date.localeCompare(a[1].date) || (a[1].type === "expense" ? -1 : 1));
+  const rul = el("ul", "list");
+  for (const [id, r] of recs) rul.append(moneyRow(id, r));
+  if (!recs.length) rul.append(el("li", "none", "記録はありません（「追加」→「お金」で記録）"));
+  rs.append(el("p", "lphint", "長押しで編集・削除できます"), rul);
+  box.append(rs);
+}
+
+// ---------- ホーム ----------
+let allTasksOpen = store.get("planner.allTasks") === "1";
+$("#allTasksBtn").onclick = () => { allTasksOpen = !allTasksOpen; store.set("planner.allTasks", allTasksOpen ? "1" : "0"); renderHome(); };
+// 今日の予定と授業（時刻順）
+function todayItems(day) {
+  const out = [];
+  for (const [id, e] of events) if (occursOn(e, day)) out.push({ kind: "event", id, e, start: e.start || "", label: timeLabel(e) });
+  for (const x of classesOn(day)) out.push({ kind: "class", id: x.id, x, start: x.start, label: `${x.start}〜${x.end}` });
+  return out.sort((a, b) => (a.start || "").localeCompare(b.start || ""));
+}
+function renderHome() {
+  const today = ymd(new Date());
+  const tb = $("#homeToday");
+  if (!tb) return;
+  tb.textContent = "";
+  const d = new Date();
+  $("#homeTodayHead").textContent = `今日の予定（${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})）`;
+  const ul = el("ul");
+  for (const it of todayItems(today)) {
+    const li = el("li", "item hrow " + (it.kind === "class" ? "cls" + (it.x.free ? " free" : "") + (it.x.absent ? " absent" : "") : "event" + colCls(it.e)));
+    const b = el("button", "body");
+    b.type = "button";
+    if (it.kind === "class") {
+      b.append(el("span", "time", it.label), el("span", "title", `📚 ${it.x.c.title}${it.x.absent ? "（休み）" : it.x.free ? "（出なくていい）" : ""}`));
+      b.onclick = () => openClassInfo(it.id, today);
+      longPress(b, () => classMenu(it.id, today));
+    } else {
+      b.append(el("span", "time", it.label), el("span", "title", evLabel(it.e)));
+      longPress(b, () => itemMenu("event", it.id, today));
+    }
+    li.append(b);
+    ul.append(li);
+  }
+  if (!ul.childNodes.length) ul.append(el("li", "none", "今日の予定はありません"));
+  tb.append(ul);
+  // 期限の近いタスク（期限切れ・今日・3日以内）
+  const near = ymd(addDays(new Date(), 3));
+  const tk = [...tasks].filter(([, t]) => !t.done && t.due && t.due <= near)
+    .sort((a, b) => a[1].due.localeCompare(b[1].due) || (a[1].dueTime || "99").localeCompare(b[1].dueTime || "99"));
+  const hb = $("#homeTasks");
+  hb.textContent = "";
+  const tul = el("ul");
+  for (const [id, t] of tk) tul.append(taskRow(id, t, today));
+  if (!tk.length) tul.append(el("li", "none", "3日以内に期限のタスクはありません"));
+  hb.append(tul);
+  const open = [...tasks].filter(([, t]) => !t.done).length;
+  $("#allTasksBtn").textContent = allTasksOpen ? "すべてのタスクを閉じる" : `すべてのタスク（${open}）`;
+  $("#allTasksBtn").setAttribute("aria-expanded", String(allTasksOpen));
+  $("#allTasks").hidden = !allTasksOpen;
+  // お金のひとこと
+  const mb = $("#homeMoney");
+  mb.textContent = "";
+  if (!settings.moneyInit) { mb.append(el("p", "hint", "家計簿を準備しています…")); return; }
+  const { acc, debt } = balances();
+  const total = [...acc.values()].reduce((a, b) => a + b, 0);
+  const kv = el("ul", "kv");
+  const add = (k, v, cls) => { const li = el("li", cls || ""); li.append(el("span", null, k), el("b", null, v)); kv.append(li); };
+  add("残高の合計", yen(total));
+  const dsum = [...debt.values()].reduce((a, b) => a + b, 0);
+  if (dsum) add("カードの未払い", yen(dsum));
+  const nb = bills().find((b) => b.payDate >= today && b.amount);
+  if (nb) {
+    const c = cards.get(nb.cardId);
+    add(`次の引き落とし ${dueLabel(nb.payDate)}`, `${c ? c.name : ""} ${yen(nb.amount)}`, alerts.has(`bill_${nb.key}`) ? "warn" : "");
+  }
+  const pd = nextPayday();
+  const est = salaryEstimate(pd.getFullYear(), pd.getMonth());
+  add(`次の給料日 ${dueLabel(ymd(pd))}`, cfg.wage() == null ? "設定で時給を入れると見込みが出ます" : `見込み ${yen(est.pay)}`);
+  mb.append(kv);
+  for (const [id, r] of money) {
+    if (r.auto !== "salary" || !r.planned || r.date > today) continue;
+    const b = el("button", "small primary wide", `${md(r.date)}の給料が入ったら、金額を入れる（見込み ${yen(r.estimate)}）`);
+    b.type = "button";
+    b.onclick = () => openMoney(id);
+    mb.append(b);
+  }
+  if (alerts.size) for (const [id, a] of alerts) if (id.startsWith("bill_")) mb.append(el("p", "hint warn", `⚠ ${a.body}`));
+}
+
+// ---------- 設定の画面 ----------
+function openSettings(focus) {
+  showView("settings");
+  renderSettings();
+  if (focus) { const t = document.getElementById(`set_${focus}`); if (t) t.scrollIntoView({ block: "start" }); }
+}
+$("#settingsBtn").onclick = () => openSettings();
+function field(label, input) {
+  const w = el("div", "sfield");
+  const l = el("label", null, label);
+  if (!input.id) input.id = "f" + Math.random().toString(36).slice(2);
+  l.htmlFor = input.id;
+  w.append(l, input);
+  return w;
+}
+function inp(type, value, attrs = {}) {
+  const i = el("input");
+  i.type = type;
+  if (value != null) i.value = String(value);
+  for (const [k, v] of Object.entries(attrs)) i.setAttribute(k, v);
+  return i;
+}
+function sel(options, value) {
+  const s = el("select");
+  for (const [v, t] of options) { const o = el("option", null, t); o.value = String(v); s.append(o); }
+  s.value = value != null ? String(value) : String(options[0][0]);
+  return s;
+}
+function saveBtn(text, fn) { const b = el("button", "small primary", text); b.type = "button"; b.onclick = fn; return b; }
+const DAY_OPTS = [...Array(31)].map((_, i) => [i + 1, i === 30 ? "31日（月末）" : `${i + 1}日`]);
+function renderSettings() {
+  const box = $("#settingsBox");
+  box.textContent = "";
+  // バイト
+  const job = section("バイト（時給・休憩）");
+  job.id = "set_job";
+  const wage = inp("number", cfg.wage() ?? "", { inputmode: "numeric", min: "0", max: "100000", placeholder: "例：1100" });
+  job.append(field("時給（円）", wage));
+  job.append(el("p", "hint", "休憩：◯時間以上なら◯分（当てはまる一番長いものを使います。深夜22時〜翌5時は1.25倍、休憩は深夜以外から引きます）"));
+  const brs = [...cfg.breaks(), {}, {}, {}].slice(0, 3);
+  const brIn = brs.map((b) => {
+    const row = el("div", "row3");
+    const h = inp("number", b.h ?? "", { inputmode: "decimal", min: "0", max: "24", step: "0.5", "aria-label": "何時間以上", placeholder: "時間" });
+    const m = inp("number", b.m ?? "", { inputmode: "numeric", min: "0", max: "300", step: "5", "aria-label": "休憩の分", placeholder: "分" });
+    row.append(h, el("span", null, "時間以上なら"), m, el("span", null, "分"));
+    job.append(row);
+    return [h, m];
+  });
+  job.append(saveBtn("バイトの設定を保存", () => {
+    const w = wage.value === "" ? null : Math.max(0, Math.min(100000, Math.round(Number(wage.value) || 0)));
+    const breaks = brIn.map(([h, m]) => ({ h: Number(h.value), m: Math.round(Number(m.value)) })).filter((b) => b.h > 0 && b.m >= 0);
+    saveSettings({ wage: w, breaks }).then(() => toast("バイトの設定を保存しました"));
+  }));
+  box.append(job);
+  // 時間割
+  const tt = section("時間割（学期・時限の時刻）");
+  tt.id = "set_term";
+  const t = cfg.term();
+  const ts = inp("date", t.start || ""), te = inp("date", t.end || "");
+  const r2 = el("div", "row2");
+  r2.append(field("学期の始まり", ts), field("学期の終わり", te));
+  tt.append(r2);
+  const ps = [...cfg.periods()];
+  while (ps.length < 7) ps.push({ s: "", e: "" });
+  const pIn = ps.slice(0, 7).map((p, i) => {
+    const row = el("div", "row3");
+    const s = inp("time", p.s || "", { "aria-label": `${i + 1}限の始まり` }), e = inp("time", p.e || "", { "aria-label": `${i + 1}限の終わり` });
+    row.append(el("span", "pl", `${i + 1}限`), s, el("span", null, "〜"), e);
+    tt.append(row);
+    return [s, e];
+  });
+  tt.append(saveBtn("時間割の設定を保存", () => {
+    if (ts.value && te.value && te.value < ts.value) { toast("学期の終わりが始まりより前です"); return; }
+    const periods = pIn.map(([s, e]) => ({ s: s.value, e: e.value })).filter((p) => p.s && p.e);
+    if (!periods.length) { toast("時限の時刻を1つ以上入れてください"); return; }
+    if (periods.some((p) => p.e <= p.s)) { toast("終わりが始まりより前の時限があります"); return; }
+    saveSettings({ term: { start: ts.value || null, end: te.value || null }, periods }).then(() => toast("時間割の設定を保存しました"));
+  }));
+  const ob = el("button", "small", "時間割を開く");
+  ob.type = "button";
+  ob.onclick = openTimetable;
+  tt.append(ob);
+  box.append(tt);
+  // 口座
+  const ac = section("口座（お金がある場所）");
+  ac.id = "set_acc";
+  for (const [id, a] of [...accounts].sort(byOrder)) {
+    const row = el("div", "srow");
+    const name = inp("text", a.name, { maxlength: "30", "aria-label": "口座の名前" });
+    const init = inp("number", a.initial ?? 0, { inputmode: "numeric", "aria-label": `${a.name}の最初の残高` });
+    const r = el("div", "row2");
+    r.append(field("名前", name), field("使い始めの残高（円）", init));
+    row.append(r);
+    const btns = el("div", "sbtns");
+    btns.append(saveBtn("保存", () => {
+      const n = name.value.trim().slice(0, 30);
+      if (!n) { toast("名前を入れてください"); return; }
+      updateDoc(userDoc("accounts", id), { name: n, initial: Math.round(Number(init.value) || 0) }).then(() => toast("口座を保存しました")).catch(saveError);
+    }));
+    const del = el("button", "small danger", "削除");
+    del.type = "button";
+    del.onclick = () => {
+      const used = [...money].some(([, r]) => (r.from && r.from.id === id) || (r.to && r.to.id === id));
+      if (used) { toast("記録で使っている口座は消せません（名前は変えられます）"); return; }
+      if (confirm(`「${a.name}」を削除しますか？`)) deleteDoc(userDoc("accounts", id)).catch(saveError);
+    };
+    btns.append(del);
+    row.append(btns);
+    ac.append(row);
+  }
+  const nn = inp("text", "", { maxlength: "30", placeholder: "例：ゆうちょ銀行", "aria-label": "新しい口座の名前" });
+  ac.append(field("口座を追加", nn), saveBtn("追加", () => {
+    const n = nn.value.trim().slice(0, 30);
+    if (!n) return;
+    addDoc(userCol("accounts"), { name: n, kind: "bank", initial: 0, order: accounts.size + 1 }).then(() => toast("口座を追加しました")).catch(saveError);
+  }));
+  box.append(ac);
+  // カード
+  const cd = section("カード（後払い。カード番号は保存しません）");
+  cd.id = "set_card";
+  for (const [id, c] of [...cards].sort(byOrder)) {
+    const row = el("div", "srow");
+    row.append(el("h3", "srh", c.name));
+    const name = inp("text", c.name, { maxlength: "30" });
+    const brand = sel([["Visa", "Visa"], ["Mastercard", "Mastercard"], ["JCB", "JCB"], ["AMEX", "AMEX"], ["その他", "その他"]], c.brand || "Visa");
+    const r1 = el("div", "row2");
+    r1.append(field("名前", name), field("ブランド", brand));
+    const close = sel([["", "未設定"], ...DAY_OPTS], c.closeDay ?? "");
+    const pay = sel([["", "未設定"], ...DAY_OPTS], c.payDay ?? "");
+    const r2b = el("div", "row2");
+    r2b.append(field("締め日", close), field("引き落とし日", pay));
+    const months = sel([[1, "翌月"], [2, "翌々月"]], c.payMonths || 1);
+    const accSel = sel([...accounts].sort(byOrder).map(([aid, a]) => [aid, a.name]), c.payAccount || "acc_shiga");
+    const r3 = el("div", "row2");
+    r3.append(field("引き落としの月", months), field("引き落とし口座", accSel));
+    const cancel = el("label", "check");
+    const cb = inp("checkbox");
+    cb.checked = !!c.cancel;
+    cancel.append(cb, document.createTextNode(" 解約予定"));
+    const quota = inp("number", c.quota ?? "", { inputmode: "numeric", min: "0", placeholder: "なし" });
+    const qs = sel([...Array(12)].map((_, i) => [i + 1, i === 0 ? "1月始まり" : `${i + 1}月始まり（入会月など）`]), c.quotaStart || 1);
+    const r4 = el("div", "row2");
+    r4.append(field("年間の利用ノルマ（円）", quota), field("ノルマの年の区切り", qs));
+    row.append(r1, r2b, r3, cancel, r4);
+    const btns = el("div", "sbtns");
+    btns.append(saveBtn("保存", () => {
+      const n = name.value.trim().slice(0, 30);
+      if (!n) { toast("名前を入れてください"); return; }
+      updateDoc(userDoc("cards", id), {
+        name: n, brand: brand.value, closeDay: close.value === "" ? null : Number(close.value), payDay: pay.value === "" ? null : Number(pay.value),
+        payMonths: Number(months.value) || 1, payAccount: accSel.value, cancel: cb.checked,
+        quota: quota.value === "" ? null : Math.max(0, Math.round(Number(quota.value) || 0)), quotaStart: Number(qs.value) || 1
+      }).then(() => toast(`「${n}」を保存しました`)).catch(saveError);
+    }));
+    const del = el("button", "small danger", "削除");
+    del.type = "button";
+    del.onclick = () => {
+      const used = [...money].some(([, r]) => (r.from && r.from.id === id) || (r.to && r.to.id === id)) || [...subs].some(([, s]) => s.pay && s.pay.id === id);
+      if (used) { toast("記録やサブスクで使っているカードは消せません（「解約予定」にできます）"); return; }
+      if (confirm(`「${c.name}」を削除しますか？`)) deleteDoc(userDoc("cards", id)).catch(saveError);
+    };
+    btns.append(del);
+    row.append(btns);
+    cd.append(row);
+  }
+  const cn = inp("text", "", { maxlength: "30", placeholder: "例：楽天カード", "aria-label": "新しいカードの名前" });
+  cd.append(field("カードを追加", cn), saveBtn("追加", () => {
+    const n = cn.value.trim().slice(0, 30);
+    if (!n) return;
+    addDoc(userCol("cards"), { name: n, brand: "Visa", closeDay: null, payDay: null, payMonths: 1, payAccount: "acc_shiga", bills: {}, order: cards.size + 1 }).then(() => toast("カードを追加しました")).catch(saveError);
+  }));
+  box.append(cd);
+  // タグ
+  const tg = section("タグ");
+  tg.id = "set_tag";
+  const tags = cfg.tags();
+  tags.forEach((tag, i) => {
+    const row = el("div", "row3");
+    const n = inp("text", tag, { maxlength: "12", "aria-label": `タグ${i + 1}` });
+    row.append(n, saveBtn("名前を変える", () => {
+      const v = n.value.trim().slice(0, 12);
+      if (!v || v === tag) return;
+      if (tags.includes(v)) { toast("同じ名前のタグがあります"); return; }
+      const next = tags.map((x) => (x === tag ? v : x));
+      saveSettings({ tags: next });
+      for (const [id, r] of money) if (r.tag === tag) updateDoc(doc(userCol("money"), id), { tag: v }).catch(saveError);
+      for (const [id, s] of subs) if (s.tag === tag) updateDoc(doc(userCol("subs"), id), { tag: v }).catch(saveError);
+      toast(`「${tag}」を「${v}」に変えました`);
+    }));
+    tg.append(row);
+  });
+  const tn = inp("text", "", { maxlength: "12", placeholder: "例：本", "aria-label": "新しいタグ" });
+  tg.append(field("タグを追加", tn), saveBtn("追加", () => {
+    const v = tn.value.trim().slice(0, 12);
+    if (!v || tags.includes(v)) return;
+    saveSettings({ tags: [...tags, v] }).then(() => { toast("タグを追加しました"); renderSettings(); });
+  }));
+  box.append(tg);
+  const ab = el("p", "hint", "ログアウトは「メモ」の画面の一番下にあります");
+  box.append(ab);
+}
+// 予定の見出しにつける印（バイト・テスト）
+function evLabel(e) {
+  return `${isJob(e) ? "💼 " : e.test ? "📝 " : ""}${e.title || ""}`;
+}
+
+// ---------- 検索（タスク・予定・授業・メモ・お金） ----------
 $("#searchBtn").onclick = () => {
   $("#searchInput").value = "";
   renderSearch();
@@ -2016,22 +3426,29 @@ function renderSearch() {
   const box = $("#searchResults");
   box.textContent = "";
   const q = $("#searchInput").value.trim().toLowerCase();
-  if (!q) { box.append(el("p", "lphint", "文字を入れると、タスク・予定・シフト・メモから探します")); return; }
+  if (!q) { box.append(el("p", "lphint", "文字を入れると、タスク・予定・バイト・授業・メモ・お金の記録から探します")); return; }
   const hit = (...xs) => xs.some((x) => typeof x === "string" && x.toLowerCase().includes(q));
   const groups = [];
   const today = ymd(new Date());
   const tk = [...tasks].filter(([, t]) => hit(t.title, t.note, ...(Array.isArray(t.subtasks) ? t.subtasks.map((x) => x.t) : [])))
     .sort((a, b) => (a[1].done - b[1].done) || (a[1].due || "9").localeCompare(b[1].due || "9"));
   groups.push(["タスク", tk.map(([id, t]) => [t.title, (t.due ? dueLabel(t.due) + (t.dueTime ? ` ${t.dueTime}` : "") : "期限なし") + (t.done ? "・完了" : ""), () => {
-    showView("tasks");
+    allTasksOpen = true;
+    store.set("planner.allTasks", "1");
+    showView("home");
+    renderHome();
     if (t.done) { const det = document.querySelector("#lists details"); if (det) det.open = true; }
   }])]);
   const ev = [...events].filter(([, e]) => hit(e.title)).sort((a, b) => b[1].date.localeCompare(a[1].date));
-  groups.push(["予定・シフト", ev.map(([id, e]) => {
+  groups.push(["予定・バイト", ev.map(([id, e]) => {
     const next = e.repeat ? (nextOccurrenceAt(e, Date.now()) || atOf(e.date, e.start || "00:00")) : null;
     const day = next ? ymd(next.toDate()) : e.date;
     return [e.title, `${dueLabel(day)} ${timeLabel(e)}${e.repeat ? "（繰り返し）" : ""}${e.date < today && !e.repeat ? "・過去" : ""}`, () => openDay(day)];
   })]);
+  const cl = [...classes].filter(([, c]) => hit(c.title, c.teacher, c.room, c.memo));
+  groups.push(["授業", cl.map(([id, c]) => [c.title, `${periodLabel(c)}${c.room ? `・${c.room}` : ""}`, () => openClassInfo(id)])]);
+  const mo = [...money].filter(([, r]) => hit(r.item, r.tag, r.note)).sort((a, b) => (b[1].date || "").localeCompare(a[1].date || ""));
+  groups.push(["お金", mo.map(([id, r]) => [r.item || MT[r.type], `${r.date ? dueLabel(r.date) : ""} ${yen(r.amount)}`, () => openMoney(id)])]);
   const mm = [...memos].filter(([, m]) => hit(m.title, m.body));
   groups.push(["メモ", mm.map(([id, m]) => [m.title, (m.body || "").replace(/\s+/g, " ").slice(0, 40), () => {
     openMemos.add(id);
@@ -2221,3 +3638,7 @@ $("#boardReply").addEventListener("submit", async (e) => {
   $("#boardReplySend").disabled = false;
   $("#boardReplySend").textContent = "送信";
 });
+
+// ---------- 最初の画面 ----------
+showView(view);
+syncWeekFromBtn();

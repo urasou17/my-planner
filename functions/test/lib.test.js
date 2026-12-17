@@ -166,53 +166,43 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
     assert.ok(day.writes >= db.stats.writes, `${day.writes} >= ${db.stats.writes}`);
   });
 
-  await test("サブスク: 次の支払日（月末に合わせる・毎年）", () => {
-    assert.equal(L.nextPayDate("2026-01-31", "monthly", 31), "2026-02-28");
-    assert.equal(L.nextPayDate("2026-02-28", "monthly", 31), "2026-03-31");
-    assert.equal(L.nextPayDate("2026-12-15", "monthly"), "2027-01-15");
-    assert.equal(L.nextPayDate("2026-12-15", "yearly"), "2027-12-15");
-    assert.equal(L.jstMs("2026-12-12", "12:00"), T0);
-  });
-
-  await test("サブスク: 選んだ日数前の通知を予約し、時刻に送る", async () => {
-    // 支払日 12/15 9:00、1日前（12/14 9:00）に通知。12/14 8:30 の確認で予約される
+  await test("お知らせ（alerts）: アプリが決めた題名・本文で、選んだタイミングに送る。メモは通知しない", async () => {
+    // サブスクの支払日 12/15、前日の夜9時（＝朝9時の12時間前）に通知。12/14 20:30 の確認で予約される
     const at = L.jstMs("2026-12-15", "09:00");
-    const { db, core, queued, sent } = setup(at - 1440 * M - 30 * M);
+    const { db, core, queued, sent } = setup(at - 720 * M - 30 * M);
     db.data.set("users/u1/tokens/good", { token: "good" });
-    db.data.set("users/u1/memos/s1", { kind: "sub", title: "Netflix", amount: 1490, cycle: "monthly", nextDate: "2026-12-15", notifyTime: "09:00", notify: true, offsets: [1440], at: Ts.fromMillis(at) });
-    db.data.set("users/u1/memos/n1", { kind: "note", title: "ただのメモ", notify: true, offsets: [0], at: Ts.fromMillis(at - 1440 * M) });
+    db.data.set("users/u1/alerts/sub_a", { title: "明日はサブスクの支払日です", body: "Netflix ¥1,490（Amazonカード）", notify: true, offsets: [720], at: Ts.fromMillis(at) });
+    db.data.set("users/u1/memos/s1", { kind: "sub", title: "古いサブスク", notify: true, offsets: [720], at: Ts.fromMillis(at) });
     const r = await core.runSchedule();
     assert.equal(r.queued, 1);
-    assert.equal(queued[0].time, at - 1440 * M);
-    assert.equal(queued[0].d.col, "memos");
+    assert.equal(queued[0].time, at - 720 * M);
+    assert.equal(queued[0].d.col, "alerts");
     assert.equal((await core.handleSend(queued[0].d)).sent, 1);
     assert.equal(sent[0].notification.title, "明日はサブスクの支払日です");
-    assert.equal(sent[0].notification.body, "Netflix ¥1,490（12/15）");
-    // タイミングを変えたら古い予約は送らない
-    db.data.get("users/u1/memos/s1").offsets = [0];
+    assert.equal(sent[0].notification.body, "Netflix ¥1,490（Amazonカード）");
+    // 消されたお知らせ（残高が足りるようになった等）は送らない
+    db.data.delete("users/u1/alerts/sub_a");
     assert.equal((await core.handleSend(queued[0].d)).sent, 0);
+    // メモ（以前のサブスク）は通知しない
+    assert.equal((await core.handleSend({ uid: "u1", col: "memos", id: "s1", at, offset: 720 })).skipped, true);
   });
 
-  await test("サブスク: 追加したとき、1時間以内の通知はすぐ予約", async () => {
+  await test("お知らせ: 追加・変更したとき、1時間以内の通知はすぐ予約。2日前までしか選べない", async () => {
     const { core, queued } = setup(T0);
-    const it = { kind: "sub", title: "x", notify: true, offsets: [0], at: Ts.fromMillis(T0 + 20 * M), nextDate: "2026-12-12", notifyTime: "12:20" };
-    assert.equal((await core.handleWrite("u1", "memos", "s", null, it)).queued, 1);
-    assert.equal((await core.handleWrite("u1", "memos", "s", it, { ...it, offsets: [0, 1440] })).queued, 1); // タイミング変更で予約し直す
-    assert.equal(queued.length, 1); // 同じ通知は二重に予約しない
-    assert.equal((await core.handleWrite("u1", "memos", "n", null, { ...it, kind: "note" })).queued, 0);
+    const it = { title: "引き落としの残高が足りないかも", body: "x", notify: true, offsets: [2880, 720], at: Ts.fromMillis(T0 + 720 * M + 20 * M) };
+    assert.equal((await core.handleWrite("u1", "alerts", "bill_a", null, it)).queued, 1);
+    assert.equal(queued.length, 1);
+    assert.deepEqual(L.offsetsOf("alerts", { offsets: [2880, 720, 99999, -1] }), [2880, 720]);
+    assert.deepEqual(L.offsetsOf("alerts", {}), []); // お知らせは、タイミングがなければ送らない
+    assert.equal((await core.handleWrite("u1", "alerts", "x", null, { ...it, offsets: [] })).queued, 0);
   });
 
-  await test("サブスク: 支払日が過ぎたら次の支払日へ進める（当日の通知のあと）", async () => {
-    const { db, core, setClock } = setup(L.jstMs("2026-12-15", "10:00"));
-    db.data.set("users/u1/memos/s1", { kind: "sub", title: "a", cycle: "monthly", dom: 31, nextDate: "2026-10-31", notifyTime: "09:00", notify: true, offsets: [0], at: Ts.fromMillis(L.jstMs("2026-10-31", "09:00")) });
-    db.data.set("users/u1/memos/s2", { kind: "sub", title: "b", cycle: "monthly", nextDate: "2026-12-15", notifyTime: "09:00", notify: true, offsets: [0], at: Ts.fromMillis(L.jstMs("2026-12-15", "09:00")) });
-    const r = await core.runSchedule();
-    assert.equal(r.advanced, 1); // s2 は当日9時を過ぎて1時間なので、まだ進めない
-    assert.equal(db.data.get("users/u1/memos/s1").nextDate, "2026-12-31");
-    assert.equal(db.data.get("users/u1/memos/s1").at.toMillis(), L.jstMs("2026-12-31", "09:00"));
-    setClock(L.jstMs("2026-12-15", "11:30"));
-    await core.runSchedule();
-    assert.equal(db.data.get("users/u1/memos/s2").nextDate, "2027-01-15");
+  await test("テストの予定は「テストです」と知らせる", () => {
+    const at = L.jstMs("2026-12-13", "09:00");
+    const m = L.messageFor("events", { title: "線形代数 期末", start: "09:00", test: true }, 720, at);
+    assert.equal(m.title, "明日 09:00からテストです");
+    assert.equal(m.body, "線形代数 期末");
+    assert.equal(L.jstMs("2026-12-12", "12:00"), T0);
   });
 
   await test("自由な通知タイミング：選んだタイミングで予約、日時で知らせる", async () => {
