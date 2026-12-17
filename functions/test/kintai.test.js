@@ -96,7 +96,7 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   assert.deepEqual(weekPlan({ nowMs: Date.parse("2026-12-16T05:20:00+09:00"), events: [], saved: {} }).jobDays, []);
 
   // ---------- 偽のサイトで1回分 ----------
-  function site({ password = "pw", prevWorks = true, listShape = true } = {}) {
+  function site({ password = "pw", prevWorks = true, listShape = true, noPrevButton = false, prevSubmits = false } = {}) {
     const log = [];
     let session = null;
     const fetch = async (url, opt) => {
@@ -116,8 +116,9 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
       }
       if (!cookie || cookie[1] !== session) return html(LOGIN);
       if (path === "Menu-1") return html(MENU);
-      if (path === "MblActAttendanceRecordTermInfo") return html(listShape ? DEC : "<p>メンテナンス中</p>");
+      if (path === "MblActAttendanceRecordTermInfo") return html(!listShape ? "<p>メンテナンス中</p>" : noPrevButton ? DEC.replace(/<button type="button" class="btn-prev"[^>]*>←<\/button>/, "") : DEC);
       if (path === "MblActAttendanceRecordTermInfo@act=submit") {
+        if (prevSubmits) return html("<p>期間提出しました</p>");
         if (prevWorks && body.move === "prev" && body.srwToken === "TKN123") return html(NOV);
         return html(DEC);
       }
@@ -168,7 +169,7 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   assert.equal(res.status, 200, JSON.stringify(res.json));
   assert.equal(res.json.result.ok, true);
   assert.deepEqual(s.log.map((x) => x.path), ["", "MblActLogin", "MblActLogin@act=submit", "Menu-1", "MblActAttendanceRecordTermInfo", "MblActLogout"]);
-  assert.ok(s.log.every((x) => /my-planner/.test(x.ua)));
+  assert.ok(s.log.every((x) => /Safari/.test(x.ua)));
   assert.equal(s.log[2].body.userPass, "pw");
   assert.ok(sleeps.length >= 2 && sleeps.every((x) => x <= 3000));
   // 今日（12/18）までの日だけ保存
@@ -190,19 +191,43 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   assert.equal(res.json.result.ok, true);
   assert.equal(db.data.get("users/owner/kintai/2026-12-03").start, "18:00");
 
-  // 月の初め：前の月は自動では取りにいかない（一覧のボタンは押さない）。今の月は保存し、止めずに知らせる
+  // 月の初め：前の月も（「←」と同じ送信を1回だけ）取る
   clock = Date.parse("2026-12-02T10:00:00+09:00");
   db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
   s = site();
   k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
   res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.deepEqual(res.json.result.months.sort(), ["2026-11", "2026-12"]);
+  assert.ok(db.data.get("users/owner/kintai/2026-11-24").final);
+  assert.deepEqual(s.log.map((x) => x.path).slice(-3), ["MblActAttendanceRecordTermInfo", "MblActAttendanceRecordTermInfo@act=submit", "MblActLogout"]);
+  const prevPost = s.log.find((x) => x.path === "MblActAttendanceRecordTermInfo@act=submit");
+  assert.deepEqual(prevPost.body, { srwToken: "TKN123", termStart: "2026/12/1", move: "prev" }); // 期間提出などのボタンの値は送らない
+  assert.ok(res.json.listShape && !res.json.listShape.includes("TKN123"));
+  assert.ok(s.log.every((x) => /Safari/.test(x.ua))); // ブラウザと同じ名乗り
+  // 前の月が取れなくても、今の月は保存して、止めずに知らせる（試すのは1回だけ）
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = site({ prevWorks: false });
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
   assert.deepEqual(res.json.result.months, ["2026-12"]);
   assert.match(res.json.lastError, /前の月/);
-  assert.ok(!res.json.stopped);
-  assert.ok(res.json.listShape && res.json.listShape.includes("move") && !res.json.listShape.includes("TKN123"));
-  // 送信（POST）はログインの1回だけ。一覧のボタン（←・期間提出）は押さない
+  assert.ok(res.json.diag && !res.json.stopped);
+  assert.equal(s.log.filter((x) => x.path === "MblActAttendanceRecordTermInfo@act=submit").length, 1);
+  // 「←」が見つからなければ送らない
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = site({ noPrevButton: true });
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
   assert.deepEqual(s.log.filter((x) => x.method === "POST").map((x) => x.path), ["MblActLogin@act=submit"]);
-  assert.ok(s.log.every((x) => !/^Mozilla/.test(x.ua)));
+  // 提出・申請のような画面が出たら止める
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = site({ prevSubmits: true });
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.equal(res.json.stopped, true);
+  assert.match(res.json.reason, /提出・申請/);
+  assert.equal(notes.length, 1);
+  notes.length = 0;
 
   // ログインに失敗したら止めて知らせる。止まっている間は取りにいかない
   clock = Date.parse("2026-12-16T05:20:00+09:00");

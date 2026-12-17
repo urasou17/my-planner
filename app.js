@@ -212,6 +212,7 @@ onAuthStateChanged(auth, (user) => {
     events = new Map();
     snap.forEach((d) => events.set(d.id, d.data()));
     loaded.events = true;
+    scheduleKintaiSync();
     renderAll();
     advanceRecurring();
     migrateShifts();
@@ -231,7 +232,7 @@ onAuthStateChanged(auth, (user) => {
   for (const [name, setter] of [
     ["classes", (m) => { classes = m; }], ["accounts", (m) => { accounts = m; }], ["cards", (m) => { cards = m; }],
     ["money", (m) => { money = m; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }],
-    ["kintai", (m) => { kintaiRec = m; }]
+    ["kintai", (m) => { kintaiRec = m; scheduleKintaiSync(); }]
   ]) {
     unsubs.push(onSnapshot(collection(db, "users", user.uid, name), (snap) => {
       const m = new Map();
@@ -2196,15 +2197,15 @@ function jobsIn(year, month) {
   const last = new Date(year, month + 1, 0).getDate();
   for (let d = 1; d <= last; d++) {
     const key = ymd(new Date(year, month, d));
-    const plans = [...events].filter(([, e]) => isJob(e) && e.start && e.end && occursOn(e, key));
     const k = kintaiOf(key);
     if (k && k.off) continue; // 実績では働いていない（確定）
     if (k && k.shift) {
-      const [id, e] = plans[0] || [null, { title: "バイト", start: k.shift.start, end: k.shift.end, job: true }];
-      out.push({ id, e, day: key, actual: true, diff: k.diff, ...jobPay(k.shift, k.shift.breakMin) });
+      const id = `kintai_${key}`;
+      const e = events.get(id) || { title: k.title, start: k.shift.start, end: k.shift.end, job: true };
+      out.push({ id: events.has(id) ? id : null, e, day: key, actual: true, diff: k.diff, ...jobPay(k.shift, k.shift.breakMin) });
       continue;
     }
-    for (const [id, e] of plans) out.push({ id, e, day: key, ...jobPay(e) });
+    for (const [id, e] of events) if (isJob(e) && e.start && e.end && occursOn(e, key)) out.push({ id, e, day: key, ...jobPay(e, e.kintai ? e.breakMin : null) });
   }
   return out;
 }
@@ -2212,22 +2213,69 @@ function jobsIn(year, month) {
 let kintaiRec = new Map();
 const KP = globalThis.KintaiParse;
 // その日の実績：{ shift: {start,end,breakMin,worked}, diff: 予定とずれているか, off: 確定して働いていない, rec }
+// その日に予定していたバイト（実績を反映するために「この日だけ」外したものも含める。実績から作った予定は除く）
+function plannedJobs(day) {
+  return [...events].filter(([, e]) => isJob(e) && !e.kintai && e.start && e.end
+    && (occursOn(e, day) || (Array.isArray(e.skip) && e.skip.includes(day) && occursOn({ ...e, skip: [] }, day))));
+}
 function kintaiOf(day) {
   const r = kintaiRec.get(day);
   if (!r || !KP) return null;
-  const plans = [...events].filter(([, e]) => isJob(e) && e.start && e.end && occursOn(e, day)).map(([, e]) => e);
+  const plans = plannedJobs(day).map(([, e]) => e);
   const shift = KP.shiftOf(r);
-  if (shift) return { shift, rec: r, diff: !plans.length || plans[0].start !== shift.start || plans[0].end !== shift.end };
-  if (r.final) return { off: true, rec: r, diff: plans.length > 0 };
+  const title = (plans[0] && plans[0].title) || "バイト";
+  if (shift) return { shift, rec: r, title, plan: plans[0] || null, diff: !plans.length || plans[0].start !== shift.start || plans[0].end !== shift.end };
+  if (r.final) return { off: true, rec: r, title, plan: plans[0] || null, diff: plans.length > 0 };
   return null;
+}
+// 取り込んだ実績を予定（プランナー）に反映する：
+// 働いた日 → 実績の時刻で「バイト」の予定を作り（events/kintai_日付）、その日の予定していたバイトは「この日だけ」外す
+// 働いていない日（確定）→ その日の予定していたバイトを「この日だけ」外す
+// 実績の予定を手で直したら、次に実績が変わるまでそのまま。今日より後の日は変えない
+let kSyncTimer = null;
+const kSyncBusy = new Set();
+function scheduleKintaiSync() { clearTimeout(kSyncTimer); kSyncTimer = setTimeout(syncKintai, 500); }
+function syncKintai() {
+  if (!currentUser || !loaded.events || !loaded.kintai || !KP) return;
+  const today = ymd(new Date());
+  for (const [day] of kintaiRec) {
+    if (day > today || kSyncBusy.has(day)) continue;
+    const k = kintaiOf(day);
+    if (!k) continue;
+    const jobs = [];
+    // 予定していたバイトを、その日だけ外す
+    for (const [id, e] of events) {
+      if (!isJob(e) || e.kintai || !occursOn(e, day)) continue;
+      jobs.push(updateDoc(doc(eventsCol, id), { skip: [...(Array.isArray(e.skip) ? e.skip : []), day] }));
+    }
+    const kid = `kintai_${day}`;
+    if (k.shift) {
+      const sig = `${k.shift.start}-${k.shift.end}-${k.shift.breakMin}-${k.rec.endNext ? 1 : 0}`;
+      const cur = events.get(kid);
+      if (!cur || cur.ksig !== sig) {
+        const p = k.plan;
+        jobs.push(setDoc(doc(eventsCol, kid), {
+          title: k.title, date: day, start: k.shift.start, end: k.shift.end, job: true, kintai: true, ksig: sig, breakMin: k.shift.breakMin,
+          color: (p && p.color) || "orange", notify: false, at: null, repeat: null, rec: false, skip: [],
+          ...(cur ? {} : { createdAt: serverTimestamp() })
+        }, { merge: true }));
+      }
+    } else if (events.has(kid) && events.get(kid).kintai) {
+      jobs.push(deleteDoc(doc(eventsCol, kid))); // 実績で働いていないと確定した日に、前に作った実績の予定が残っていれば外す
+    }
+    if (!jobs.length) continue;
+    kSyncBusy.add(day);
+    Promise.all(jobs).then(() => { kSyncBusy.delete(day); }, (e) => { saveError(e); setTimeout(() => kSyncBusy.delete(day), 60000); });
+  }
 }
 const hm = (min) => `${Math.floor(min / 60)}時間${min % 60 ? `${min % 60}分` : ""}`;
 function kintaiText(day) {
   const k = kintaiOf(day);
   if (!k) return null;
-  if (k.off) return { diff: k.diff, text: `勤怠の実績：働いていない（${k.rec.label || "休み"}）${k.diff ? "　予定はバイトでした" : ""}` };
+  const planT = k.plan ? `予定は${k.plan.start}〜${k.plan.end}` : "予定にはなかった日";
+  if (k.off) return { diff: k.diff, text: `勤怠の実績：働いていない（${k.rec.label || "休み"}）${k.diff ? `　${planT}` : ""}` };
   const s = k.shift;
-  return { diff: k.diff, text: `勤怠の実績：${s.start}〜${k.rec.endNext ? "翌" : ""}${s.end}（実働${hm(s.worked)}${s.breakMin ? `・休憩${s.breakMin}分` : ""}）${k.rec.final ? "" : "・未確定"}${k.diff ? "　予定とずれています" : ""}` };
+  return { diff: k.diff, text: `勤怠の実績：${s.start}〜${k.rec.endNext ? "翌" : ""}${s.end}（実働${hm(s.worked)}${s.breakMin ? `・休憩${s.breakMin}分` : ""}）${k.rec.final ? "" : "・未確定"}${k.diff ? `　${planT}` : ""}` };
 }
 // 以前のシフト（kind: "shift"）は、バイトの印の付いた普通の予定に変える（時給は設定の初期値に）
 const migratingShift = new Set();
@@ -2488,7 +2536,7 @@ let cards = new Map();
 let money = new Map();
 let subs = new Map();
 let alerts = new Map();
-const loaded = { accounts: false, cards: false, money: false, subs: false, alerts: false, events: false };
+const loaded = { accounts: false, cards: false, money: false, subs: false, alerts: false, events: false, kintai: false };
 const ACC_KIND = { bank: "銀行", cash: "現金", emoney: "電子マネー" };
 const MT = { expense: "支出", income: "収入", transfer: "振替", adjust: "調整", sub: "サブスク" };
 const byOrder = (a, b) => (Number(a[1].order) || 0) - (Number(b[1].order) || 0) || String(a[1].name).localeCompare(String(b[1].name));
@@ -3276,7 +3324,7 @@ const dtLabel = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${
 function kintaiSection() {
   const sec = section("勤怠の実績（バイト先の勤怠システムから）");
   sec.id = "set_kintai";
-  sec.append(el("p", "hint", "毎週水曜の朝、前の週にバイトがあれば「期間勤怠実績一覧」を1回だけ見にいきます（ログインして一覧を見るだけ。ボタンは押しません）。取った日は、給料の見込みを実績で計算します（予定とずれた日はカレンダーに⏱）。前の月の分は、今は貼り付けで取り込みます。"));
+  sec.append(el("p", "hint", "毎週水曜の朝、前の週にバイトがあれば「期間勤怠実績一覧」を1回だけ見にいきます（月の初めは「←」で前の月も）。取り込んだ実績はカレンダーの予定（💼✓）に反映し、給料の見込みも実績で計算します。予定とずれた日はカレンダーに⏱。"));
   if (!kst) kintaiLoad(false);
   const st = el("p", "kstat");
   if (kstErr) st.append(el("span", "warn", kstErr));
@@ -3576,7 +3624,7 @@ function renderSettings() {
 }
 // 予定の見出しにつける印（バイト・テスト）
 function evLabel(e) {
-  return `${isJob(e) ? "💼 " : e.test ? "📝 " : ""}${e.title || ""}`;
+  return `${isJob(e) ? (e.kintai ? "💼✓ " : "💼 ") : e.test ? "📝 " : ""}${e.title || ""}`;
 }
 
 // ---------- 検索（タスク・予定・授業・メモ・お金） ----------

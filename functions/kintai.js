@@ -1,9 +1,9 @@
 // 勤怠システム（COMPANY のモバイル版）から、バイトの実績を週1回だけ取ってくる
 // 会社の許可あり。会社のサーバーに負担をかけないための決まり（設計: claude/my-planner-v2-spec.md）:
 // - 自動は週1回（水曜の早朝）。前の週にバイトがなく、取り直す日もなければ取りにいかない
-// - 1回は「ログイン → 一覧1ページ → ログアウト」だけ。ページの間は数秒あけ、並べて取りにいかない
-// - 塾（バイト先）に迷惑や疑念をかけないため、見るだけ。送信（POST）はログインだけで、一覧のボタン（←・→・期間提出）は押さない。
-//   前の月へ移る「←」は、ボタンの仕組みを確かめるまで自動では使わない（前の月の分は貼り付けで取り込む）
+// - 1回は「ログイン → 一覧1ページ（必要なら「←」で前の月も1ページ）→ ログアウト」だけ。ページの間は数秒あけ、並べて取りにいかない
+// - 見るだけ。送信（POST）はログインと、一覧の「←」（前の月の表示。持ち主が例外として認めた）だけ。打刻・入力・期間提出・→ には触らない
+// - スマホのブラウザとして振る舞う（持ち主の判断。2026-12-18）
 // - 確定した日は取り直さない（保存済みの確定した日は書き換えない）
 // - 「今すぐ取得」は1時間に1回まで
 // - 失敗してもその場でくり返さない。ログインに失敗したら自動の取得を止めて知らせる（アカウントのロックを防ぐ）。
@@ -14,8 +14,8 @@ const { occursOn } = require("./lib");
 
 const BASE = "https://chhd-cws.company.works-hi.com/self-workflow/cws/mbl/";
 const LIST = "MblActAttendanceRecordTermInfo";
-// ブラウザのふりはしない（だれが何のために見ているか、正直に名乗る）
-const UA = "my-planner/1.0 (personal attendance viewer used by the account owner; +https://urasou17.github.io/my-planner/)";
+// スマホの Safari と同じ名乗り（持ち主の判断）
+const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 const GAP_MS = 3000; // ページとページのあいだ
 const MANUAL_GAP_MS = 60 * 60 * 1000; // 「今すぐ取得」は1時間に1回
 const MAX_REDIRECTS = 5;
@@ -87,6 +87,7 @@ function shapeOf(html, url) {
 function createClient({ fetch, sleep }) {
   const jar = new Map();
   let last = 0;
+  let prevUrl = null; // ブラウザと同じく、直前のページを Referer に付ける
   function cookieHeader() { return [...jar].map(([k, v]) => `${k}=${v}`).join("; "); }
   function remember(res) {
     const list = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : (res.headers.get("set-cookie") ? [res.headers.get("set-cookie")] : []);
@@ -113,7 +114,9 @@ function createClient({ fetch, sleep }) {
     let cur = new URL(url, BASE).href;
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
       if (!cur.startsWith(BASE)) throw new KintaiError("redirect", "勤怠システムの外のページへ移動しようとしたので、止めました。");
-      const headers = { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "ja" };
+      const headers = { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "ja-JP,ja;q=0.9" };
+      if (prevUrl) headers.Referer = prevUrl;
+      if (body != null) headers.Origin = new URL(BASE).origin;
       if (jar.size) headers.Cookie = cookieHeader();
       if (body != null) headers["Content-Type"] = "application/x-www-form-urlencoded";
       let res;
@@ -131,6 +134,7 @@ function createClient({ fetch, sleep }) {
       }
       if (res.status >= 500) throw new KintaiError("server", `勤怠システムが応答しませんでした（${res.status}）。`);
       if (res.status >= 400) throw new KintaiError("shape", `勤怠システムのページが見つかりませんでした（${res.status}）。`);
+      prevUrl = cur;
       return { url: cur, html: await decode(res) };
     }
     throw new KintaiError("redirect", "転送が多すぎました。");
@@ -181,13 +185,41 @@ async function fetchMonths({ fetch, sleep, id, password, months, thisMonth }) {
     out[monthOf(r.term.start)] = r;
     out._shape = shapeOf(list.html, list.url); // 一覧ページの形（個人情報なし。前の月に対応するときに使う）
     if (months.some((m) => m !== monthOf(r.term.start))) {
-      out._prevError = { message: "前の月の一覧は、まだ自動では取りにいきません。前の月の分は、貼り付けで取り込んでください。" };
+      // 前の月へ（「←」を押したのと同じ送信を1回だけ）
+      const got = await gotoPrev(c, list, r.term.start);
+      if (got.result) out[monthOf(got.result.term.start)] = got.result;
+      else out._prevError = { message: "前の月の一覧は取れませんでした。前の月の分は、貼り付けで取り込んでください。", diag: got.diag };
     }
   } finally {
     if (loggedIn) { try { await c.page("MblActLogout"); } catch { /* ログアウトに失敗しても、しばらくすれば切れる */ } }
   }
   return out;
 }
+// 「←」を押したのと同じ送信をする。安全のため:
+// - 送り先は一覧そのもの（MblActAttendanceRecordTermInfo）のフォームだけ。ほかのボタン（→・期間提出）の値は送らない
+// - 「←」のボタンが見つからなければ送らない。試すのは1回だけ
+// - 返ってきたページが前の月の一覧でなければ、取れなかったものとして扱う。提出・申請の完了らしい文字があれば止める
+async function gotoPrev(c, list, curStart) {
+  const want = prevMonth(monthOf(curStart));
+  const f = forms(list.html).find((x) => /MblActAttendanceRecordTermInfo/.test(new URL(x.action || list.url, list.url).pathname));
+  const isPrev = (x) => /^[←<＜«‹]$/.test((x.text || x.value || "").trim()) || /(^|[\s_-])(prev|previous|before|back|left)([\s_-]|$)|prev/i.test(`${x.name} ${x.id} ${x.cls} ${x.onclick}`);
+  const btn = f && f.fields.find((x) => ["button", "input"].includes(x.tag) && isPrev(x));
+  if (!f || !btn) return { result: null, diag: shapeOf(list.html, list.url) };
+  const values = {};
+  // onclick の中の「document.f.xxx.value = 'yyy'」「$('#xxx').val('yyy')」を、押したときと同じように反映
+  const js = btn.onclick || "";
+  for (const m of js.matchAll(/\.?(\w+)\.value\s*=\s*['"]([^'"]*)['"]/g)) values[m[1]] = m[2];
+  for (const m of js.matchAll(/['"]#?(\w+)['"]\)\.val\(\s*['"]([^'"]*)['"]\s*\)/g)) values[m[1]] = m[2];
+  let pg;
+  try { pg = await c.submit(list, f, values, btn.name ? btn : null); } catch { return { result: null, diag: shapeOf(list.html, list.url) }; }
+  if (/提出しました|申請しました|承認依頼を|送信しました/.test(pg.html)) {
+    throw new KintaiError("shape", "前の月を開こうとしたら、提出・申請のような画面が出たので止めました。勤怠システムで中身を確かめてください。", shapeOf(pg.html, pg.url));
+  }
+  const r = parse(pg.html, { today: `${want}-01` });
+  if (r.term && monthOf(r.term.start) === want && r.days.length) return { result: r };
+  return { result: null, diag: shapeOf(list.html, list.url) };
+}
+
 // ---------- 予定から「取りにいく必要があるか」を決める ----------
 // 前の週（月〜日）にバイトの予定があり、その日がまだ確定していなければ取りにいく
 function weekPlan({ nowMs, events, saved }) {
@@ -287,7 +319,8 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
       const results = await fetchMonths({ fetch, sleep, id, password, months, thisMonth });
       const n = await save(uid, results, today);
       const upd = { lastOk: FieldValue.serverTimestamp(), lastError: results._prevError ? results._prevError.message : null, lastSaved: n,
-        months: Object.keys(results).filter((k) => !k.startsWith("_")), diag: null, listShape: results._shape ? JSON.stringify(results._shape).slice(0, 6000) : null };
+        months: Object.keys(results).filter((k) => !k.startsWith("_")), diag: results._prevError && results._prevError.diag ? JSON.stringify(results._prevError.diag).slice(0, 6000) : null,
+        listShape: results._shape ? JSON.stringify(results._shape).slice(0, 6000) : null };
       await stRef.set(upd, { merge: true });
       return { ok: true, saved: n, months: upd.months, warn: upd.lastError || null };
     } catch (e) {
