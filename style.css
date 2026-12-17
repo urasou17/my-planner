@@ -620,3 +620,13 @@ dialog.wide { width: min(96vw, 640px); max-width: 96vw; }
   .item.cls, .blk.cls, .ttc.on { border-color: #34b3b5; }
   .item.cls .time, .clscnt { color: #5fd0d2; }
 }
+
+/* 勤怠の実績（2026-12） */
+.kdiff { font-size: 10px; line-height: 1; }
+.kline { margin: 4px 0; padding: 6px 10px; border-radius: 8px; background: var(--panel); font-size: 13px; }
+.kline.diff { background: #fff4e0; }
+.kstat { font-size: 13px; line-height: 1.6; }
+.kdiag pre { white-space: pre-wrap; word-break: break-all; font-size: 11px; max-height: 200px; overflow: auto; }
+.kpaste textarea { width: 100%; box-sizing: border-box; font-size: 14px; }
+.klist { font-size: 13px; padding-left: 18px; margin: 6px 0; }
+@media (prefers-color-scheme: dark) { .kline.diff { background: #3a2c12; } }

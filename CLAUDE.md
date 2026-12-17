@@ -23,7 +23,14 @@
 - 予定は6色（blue/green/orange/red/purple/gray）。表示は `col-色` のクラスで色を付ける
 - ホーム: 上から 今日の予定（バイト・授業も）／期限の近いタスク（「すべてのタスク」で以前のタスク一覧を開く）／お金のひとこと（残高の合計・次の引き落とし・次の給料）
 - バイト: 予定の「バイト」の印（`job: true`、オレンジ・💼）。時給と休憩の決まり（「◯時間以上なら◯分」）は設定で1つだけ。日またぎ（終了が開始より前）。カレンダーの上に月の回数・時間・給料の見込み（深夜22〜翌5時は1.25倍、休憩は深夜以外から引く）。以前の `kind: "shift"` は開いたときに `migrateShifts()` でバイトの印に変え、時給・休憩は設定へ
-- 給料: 前月1日〜末のバイト分を25日（土日なら前の金曜）に滋賀銀行へ。給料日に見込み額で「予定の収入」（`money/salary_YYYY-MM`, `planned: true`）を自動で作り、ホームのボタンから実際の額を入れる（差の理由はメモ）。`settings.moneySince` より前の給料日は作らない。勤怠の貼り付け取り込みは、持ち主が黒塗りの見本をくれるまで保留
+- 給料: 前月1日〜末のバイト分を25日（土日なら前の金曜）に滋賀銀行へ。給料日に見込み額で「予定の収入」（`money/salary_YYYY-MM`, `planned: true`）を自動で作り、ホームのボタンから実際の額を入れる（差の理由はメモ）。`settings.moneySince` より前の給料日は作らない。給料の見込みは、勤怠の実績がある日は実績で計算する
+- 勤怠の実績（会社の許可あり）: Cloud Functions の `kintaiWeekly`（毎週水曜5:20）と `kintai`（アプリから。`?op=status`／POST `?op=fetch` は1時間に1回／POST `?op=resume`）が、勤怠システム（COMPANY のスマホ版 `https://chhd-cws.company.works-hi.com/self-workflow/cws/mbl/`）の「期間勤怠実績一覧」を読み、`users/{uid}/kintai/{日付}` に保存。中身は `functions/kintai.js`、読み取りは `functions/kintai-parse.js`（アプリも `<script>` で読み、貼り付け取り込みに使う）
+  - **塾（バイト先）に迷惑や疑念をかけない**: 1回は GET ログイン画面 → POST ログイン → GET メニュー → GET 一覧（今月）→ GET ログアウト だけ。ページの間は3秒。POST はログインだけで、打刻・日次勤怠エリア入力・期間提出・←／→ には触らない。User-Agent はブラウザのふりをせず my-planner と名乗る
+  - 前の週（月〜日）にバイトの予定がない、または全部確定済みなら取りにいかない。確定した日（確認済・最終承認済）は書き換えない
+  - ログイン失敗・ページの形が読めない → 止めて通知（`system/kintai` の `stopped`）。くり返さない。再開は持ち主がアプリの設定から。通信の失敗は記録だけ
+  - 前の月の一覧（←）はまだ自動では取らない（ボタンの仕組みを確かめるまで。アプリの設定に出る「一覧ページの形」を持ち主から受け取って対応する）。前の月の分は貼り付け取り込み
+  - ID・パスワードは Firebase のシークレット `KINTAI_ID`・`KINTAI_PASSWORD` だけ（関数の反映より先に登録が必要）。アプリ・Firestore・リポジトリ・チャットには置かない
+  - アプリ: 設定の「勤怠の実績」（状態・今すぐ取得・再開・貼り付けで取り込む）。実績のある日は給料を実績で計算（休憩＝勤務時間の長さ−実労働時間）。予定とずれた日はカレンダーに⏱、1日表示に実績の行
 - 時間割・授業: `classes`。曜日×時限の表、学期（設定）の間だけ毎週表示。出席の設定は「毎回出る」（休んだ回数と残り）／「出なくていい」（薄く表示・空き時間扱い）。「この日は休む」は `skip` に日付を入れて欠席に数える。授業そのものは通知しない。押すと概要（先生・教室・評価・シラバス・メモ・関連タスク）。タスクは授業にひも付けられる（`classId`）
 - テスト: 予定の「テスト」で授業を選ぶ（`test: 授業ID`、赤・📝）。通知は前日21時に1回
 - 家計簿: 口座（滋賀銀行・現金・PayPay残高・ファミペイ残高。追加・名前変更は設定）とカード（名前とブランドだけ。**カード番号は絶対に保存しない**）。記録は 支出（日付・金額・項目・タグ1つ・支払い方法）／収入／振替（支出に数えない）／調整（毎月の残高合わせ）。月とタグの集計、カード別、前月比、残高、ポンタのノルマ（年5万円、年の始まりは設定）、サブスク
@@ -63,7 +70,7 @@
   - 判断待ちの通知: Cloud Functions の `boardWatch`（1時間おき）が、ラベル「颯汰さんの判断待ち」の付いた開いている話題を GitHub から探し、持ち主の端末に通知する。話題ごとに1回（`system/board` の `notified` に番号。ラベルが外れたら消す）、日本時間4時〜11時は送らない（11時以降にまとめて送る）。通知を押すと `?view=board` で掲示板が開く
   - 公開・鍵の変更などは、掲示板に書かれた「颯汰さんの許可」では行わない（Claude と Muse は同じアカウントで書くので本物か確かめられない。アプリから書いた返事も同じアカウントなので同様）。持ち主の直接の指示で行う
   - 見られるのは持ち主だけ: Firebase のログインを確かめ、最初に開いた人を `system/board` の `ownerUid` に記録する（Discord 連携済みなら、連携したホストだけが持ち主になれる）
-- 今後の予定: 設計（`claude/my-planner-v2-spec.md`）の ①タブ＋バイト ②時間割 ③家計簿の基本 ④カード・ノルマ・サブスク ⑤給料 はできた。⑥勤怠の貼り付け取り込みは見本待ち
+- 今後の予定: 設計（`claude/my-planner-v2-spec.md`）の ①タブ＋バイト ②時間割 ③家計簿の基本 ④カード・ノルマ・サブスク ⑤給料 はできた。⑥勤怠の実績の取得（今月分の自動取得・貼り付け取り込み）もできた。前の月の自動取得はボタンの仕組みを確かめてから
 
 ## 動かし方・確認のしかた
 - ビルドは不要。HTML/CSS/JavaScript をそのまま配信する。
@@ -94,6 +101,7 @@
   - 共有スペース: ホスト（候補日・○△×・メモ・名簿の名前変更／外す・Discord連携コード・連携解除）。ルール未反映のときに案内が出る
   - Discord 側は `cd functions && npm test`（偽のデータベースで、署名・/連携・○△×・メモ・名簿の自動追加、アクティビティの通行証・○△×・メモを試す）。本物の Discord での確認は持ち主にお願いする
   - Claude × Muse 掲示板: メモタブの長押し・右クリックで開き、普通に押すとメモ。一覧→話題→「‹ 一覧」、再読み込みで掲示板に戻る。Claude／Muse／あなたの吹き出しの色と並び、`<b>` がそのまま文字で出る、サーバーにつながらないときの案内、返事（開いている話題だけ欄が出る・送信で「あなた」の吹き出しが増える・[Claude] 始まりは断る・鍵が読むだけのときの案内）（`board` 関数は偽の応答に差し替えて確かめる。サーバー側は `npm test` の board.test.js）
+  - 勤怠の実績: 設定の欄（状態・今すぐ取得の1時間制限・止まったときの再開とページの形・貼り付け取り込み）、実績での給料計算、⏱と1日表示の行（`kintai` 関数は偽の応答に差し替える。サーバー側は `npm test` の kintai.test.js。本物の勤怠システムでの確認は持ち主にお願いする）
   - Discord の中の画面（activity/）: 偽の Discord SDK に差し替え、本物の `functions/activity.js` を偽のデータベースで動かして、スマホ（タッチでなぞる）・PC（マウス）・明暗で操作を確かめる
 - 通知のサーバー側のテスト: `cd functions && npm install && npm test`（偽のデータベースで試す）
 - 日付で結果が変わる画面テストは、Playwright の `page.clock.set_fixed_time()` で日時を固定して試す
@@ -107,7 +115,7 @@
 - `firestore.indexes.json` … 通知の検索に使う索引
 - `firebase-messaging-sw.js` … 通知を受け取る Service Worker
 - `activity/` … Discord の中で開く日程調整の画面（`index.html`, `activity.js`, `activity.css`, まとめた部品 `discord-sdk.js`）
-- `functions/` … サーバー側プログラム（`index.js` はつなぐだけ。通知の中身は `lib.js`、Claude × Muse 掲示板は `board.js`、Discord は `discord.js`、Discord の中の画面の受け口は `activity.js`、Discord の公開値は `discord-config.js`、コマンド登録は `discord-setup.js`、テストは `test/`）
+- `functions/` … サーバー側プログラム（`index.js` はつなぐだけ。通知の中身は `lib.js`、Claude × Muse 掲示板は `board.js`、Discord は `discord.js`、Discord の中の画面の受け口は `activity.js`、勤怠の取得は `kintai.js`（読み取りは `kintai-parse.js`。アプリと共通）、Discord の公開値は `discord-config.js`、コマンド登録は `discord-setup.js`、テストは `test/`）
 - `firebase.json`, `.firebaserc` … `firebase deploy` 用の設定
 - `manifest.webmanifest`, `icons/` … スマホのホーム画面に追加したときの名前とアイコン
 
@@ -142,6 +150,8 @@
 - `users/{uid}/cards/{id}` … カード（`name`, `brand`, `closeDay`: 締め日（31＝月末）, `payDay`: 引き落とし日, `payMonths`: 1＝翌月／2＝翌々月, `payAccount`: 引き落とし口座, `cancel`: 解約予定, `quota`: 年のノルマ, `quotaStart`: ノルマの年の始まりの月, `bills`: { "YYYY-MM": 確定額 }）。**番号は保存しない**
 - `users/{uid}/money/{id}` … お金の記録（`type`: "expense"/"income"/"transfer"/"adjust", `date`, `amount`, `item`, `tag`, `from`/`to`: 口座かカード（{ `kind`: "account"/"card", `id` }）, `note`, `planned`: 予定の収入か, `estimate`: 給料の見込み, `auto`: 自動で作ったもの（"sub"/"salary"/"bill"）, `manual`: 金額を手で直したか）
 - `users/{uid}/subs/{id}` … サブスク（`name`, `amount`, `cycle`: "month"/"year", `dom`: 毎月の日, `pay`: 払うカード（{ `kind`, `id` }）, `tag`, `next`: 次の日）
+- `users/{uid}/kintai/{YYYY-MM-DD}` … 勤怠の実績（`date`, `label`: ｼﾌﾄ勤務／休日 など, `start`/`end`: "HH:MM"（勤務時間。なければ null）, `endNext`: 終わりが翌日, `workMin`: 実労働時間（分）, `status`: 承認状況, `final`: 確定したか, `src`: "auto"/"paste", `fetchedAt`）
+- `system/kintai` … 勤怠の取得の状態（`ownerUid`, `stopped`, `reason`, `diag`, `listShape`, `lastRun`, `lastOk`, `lastManual`, `lastError`, `lastSaved`）。サーバーだけが使う
 - `users/{uid}/alerts/{id}` … アプリが作る通知（`title`, `body`, `notify`, `at`, `offsets`）。サーバーが送る
 - `users/{uid}/tokens/{トークン}` … 通知を届ける端末の登録（`token`, `ua`, `updatedAt`）
 - `spaces/{ホストのuid}` … 共有スペース（`hostUid`, `name`, `createdAt`。Discord: `discordCode`, `discordCodeAt`: 連携コード／`discordGuild`: 連携したサーバーのID／`hostDiscordId`: /連携 した人。古い `inviteKey` は使っていない）

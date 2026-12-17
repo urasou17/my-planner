@@ -18,6 +18,9 @@ const DISCORD = require("./discord-config");
 const DISCORD_CLIENT_SECRET = defineSecret("DISCORD_CLIENT_SECRET");
 // Claude × Muse 掲示板を読むための GitHub の鍵（秘密の値。持ち主のPCで firebase functions:secrets:set GITHUB_BOARD_TOKEN で登録する）
 const GITHUB_BOARD_TOKEN = defineSecret("GITHUB_BOARD_TOKEN");
+// 勤怠システム（バイト先）のIDとパスワード（秘密の値。持ち主のPCで firebase functions:secrets:set KINTAI_ID / KINTAI_PASSWORD で登録する）
+const KINTAI_ID = defineSecret("KINTAI_ID");
+const KINTAI_PASSWORD = defineSecret("KINTAI_PASSWORD");
 
 const REGION = "asia-northeast1"; // 東京（Firestore と同じ場所）
 setGlobalOptions({ region: REGION, memory: "256MiB", maxInstances: 2 });
@@ -141,5 +144,51 @@ exports.board = onRequest({
   } catch (e) {
     logger.error(e);
     res.status(500).json({ error: "うまく読み込めませんでした。少し待ってから、もう一度試してください。" });
+  }
+});
+
+// ---------- バイトの勤怠実績の取得（勤怠システムから。会社の許可あり。週1回だけ） ----------
+let kintai;
+function getKintai() {
+  if (!kintai) {
+    const { createKintai } = require("./kintai");
+    const { getMessaging } = require("firebase-admin/messaging");
+    const db = getFirestore();
+    kintai = createKintai({
+      db, FieldValue, fetch, log: logger,
+      secrets: () => ({ id: (KINTAI_ID.value() || "").trim(), password: KINTAI_PASSWORD.value() || "" }),
+      // 止まったときに持ち主のスマホへ知らせる
+      notify: async (uid, title, body) => {
+        const toks = await db.collection(`users/${uid}/tokens`).get();
+        const tokens = toks.docs.map((d) => d.get("token") || d.id);
+        if (!tokens.length) return;
+        await getMessaging().sendEachForMulticast({
+          tokens, notification: { title, body },
+          webpush: { fcmOptions: { link: "https://urasou17.github.io/my-planner/?view=settings" }, notification: { icon: "https://urasou17.github.io/my-planner/icons/icon-192.png" } }
+        });
+      }
+    });
+  }
+  return kintai;
+}
+// 毎週水曜の朝5時20分（日本時間）。前の週（月〜日）にバイトがあり、まだ確定していない日があるときだけ取りにいく
+exports.kintaiWeekly = onSchedule(
+  { schedule: "20 5 * * 3", timeZone: "Asia/Tokyo", timeoutSeconds: 120, secrets: [KINTAI_ID, KINTAI_PASSWORD], retryCount: 0 },
+  async () => { logger.info(await getKintai().run()); }
+);
+// アプリから：GET ?op=status（状態）／POST ?op=fetch（今すぐ取得。1時間に1回）／POST ?op=resume（止まった自動取得の再開）
+exports.kintai = onRequest({
+  invoker: "public", maxInstances: 1, concurrency: 1, timeoutSeconds: 120, secrets: [KINTAI_ID, KINTAI_PASSWORD],
+  cors: ["https://urasou17.github.io", /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/]
+}, async (req, res) => {
+  if (req.method !== "GET" && req.method !== "POST") { res.status(405).json({ error: "GET / POST only" }); return; }
+  const { getAuth } = require("firebase-admin/auth");
+  try {
+    const r = await getKintai().handle(req.query || {}, req.get("Authorization"), req.method, (t) => getAuth().verifyIdToken(t));
+    res.set("Cache-Control", "no-store");
+    res.status(r.status).json(r.json);
+  } catch (e) {
+    logger.error(e);
+    res.status(500).json({ error: "うまく処理できませんでした。少し待ってから、もう一度試してください。" });
   }
 });

@@ -175,7 +175,7 @@ onAuthStateChanged(auth, (user) => {
   tasks = new Map();
   events = new Map();
   memos = new Map();
-  classes = new Map(); accounts = new Map(); cards = new Map(); money = new Map(); subs = new Map(); alerts = new Map();
+  classes = new Map(); accounts = new Map(); cards = new Map(); money = new Map(); subs = new Map(); alerts = new Map(); kintaiRec = new Map(); kst = null;
   settings = {}; settingsLoaded = false;
   for (const k of Object.keys(loaded)) loaded[k] = false;
   currentUser = user;
@@ -230,7 +230,8 @@ onAuthStateChanged(auth, (user) => {
   // 授業・口座・カード・お金の記録・サブスク・お知らせ
   for (const [name, setter] of [
     ["classes", (m) => { classes = m; }], ["accounts", (m) => { accounts = m; }], ["cards", (m) => { cards = m; }],
-    ["money", (m) => { money = m; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }]
+    ["money", (m) => { money = m; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }],
+    ["kintai", (m) => { kintaiRec = m; }]
   ]) {
     unsubs.push(onSnapshot(collection(db, "users", user.uid, name), (snap) => {
       const m = new Map();
@@ -390,8 +391,9 @@ $("#tabSMemo").onclick = () => showView("smemo");
 $("#tabSMembers").onclick = () => showView("smembers");
 $("#tabMemo").onclick = () => { showView("memo"); syncWeekFromBtn(); };
 // 掲示板の通知を押して開いたとき（?view=board）は、掲示板を開く
-if (new URLSearchParams(location.search).get("view") === "board") {
-  view = "board";
+// 勤怠の取得が止まった通知を押して開いたとき（?view=settings）は、設定のバイトの欄を開く
+if (["board", "settings"].includes(new URLSearchParams(location.search).get("view"))) {
+  view = new URLSearchParams(location.search).get("view");
   history.replaceState(null, "", location.pathname + location.hash);
 }
 // 最初の画面の表示は、すべての部品を読み込んだあと（このファイルの最後）で行う
@@ -618,11 +620,12 @@ function renderShiftSum(year, month) {
   if (!js.length) return;
   box.textContent = "";
   const worked = js.reduce((a, x) => a + x.worked, 0), pay = js.reduce((a, x) => a + x.pay, 0);
+  const nAct = js.filter((x) => x.actual).length;
   const h = Math.floor(worked / 60), m = worked % 60;
   box.append(el("span", "sslabel", `${month + 1}月のバイト`), el("span", "ssval", `${js.length}回・${h}時間${m ? `${m}分` : ""}`),
     el("span", "sspay", cfg.wage() == null ? "時給が未設定" : `見込み ${yen(pay)}`));
   const pd = paydayOf(year, month + 1);
-  box.append(el("span", "ssnote", cfg.wage() == null ? "設定で時給と休憩を入れると、給料の見込みが出ます" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。深夜（22時〜翌5時）は1.25倍で計算`));
+  box.append(el("span", "ssnote", cfg.wage() == null ? "設定で時給と休憩を入れると、給料の見込みが出ます" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。${nAct ? `${nAct}回は勤怠の実績で計算。` : ""}深夜（22時〜翌5時）は1.25倍で計算`));
 }
 
 function renderCalendar() {
@@ -665,6 +668,8 @@ function renderCalendar() {
       if (cls.length) cell.append(el("span", "clscnt", `📚${cls.length}`));
       const mm = moneyMarks(key);
       if (mm) cell.append(mm);
+      const kt = kintaiText(key);
+      if (kt && kt.diff) { const w = el("span", "kdiff", "⏱"); w.title = kt.text; cell.append(w); }
       cell.onclick = () => openDay(key);
       grid.append(cell);
     }
@@ -886,6 +891,9 @@ function renderSchedule() {
     else allList.append(el("span", "anone", "なし"));
     allDay.append(allList);
     grid.append(allDay);
+    // 勤怠の実績（あれば）
+    const kt = kintaiText(schedDay);
+    if (kt) grid.append(el("p", "kline" + (kt.diff ? " diff" : ""), kt.text));
     // その日のお金（支出の一覧は押すと開く）
     const mon = moneyOn(schedDay);
     const marks = [mon.salary ? "💰 給料" : "", billDays.has(schedDay) ? `💳 引き落とし ${yen(billDays.get(schedDay))}` : ""].filter(Boolean).join("　");
@@ -2169,12 +2177,12 @@ function breakFor(spanMin) {
   return m;
 }
 // 働いた時間と給料（深夜 22時〜翌5時 は 1.25倍。休憩は深夜以外の時間から引いたものとして計算）
-function jobPay(e) {
+function jobPay(e, brk) {
   if (!e.start || !e.end) return { worked: 0, night: 0, pay: 0 };
   const s = toMin(e.start), e0 = toMin(e.end);
   const end = e0 <= s ? e0 + 1440 : e0;
   const span = end - s;
-  const worked = Math.max(0, span - breakFor(span));
+  const worked = Math.max(0, span - (brk == null ? breakFor(span) : brk)); // brk: 勤怠の実績の休憩（分）
   let night = 0;
   for (const [a, b] of [[0, 300], [1320, 1740], [2760, 2880]]) night += Math.max(0, Math.min(end, b) - Math.max(s, a));
   night = Math.min(night, worked);
@@ -2182,14 +2190,44 @@ function jobPay(e) {
   return { worked, night, pay: Math.round((wage * worked) / 60 + (wage * 0.25 * night) / 60) };
 }
 // その月のバイト（繰り返しも1回ずつ数える）
+// 勤怠の実績（勤怠システムから取ったもの・貼り付けたもの）があれば、予定ではなく実績で数える
 function jobsIn(year, month) {
   const out = [];
   const last = new Date(year, month + 1, 0).getDate();
   for (let d = 1; d <= last; d++) {
     const key = ymd(new Date(year, month, d));
-    for (const [id, e] of events) if (isJob(e) && e.start && e.end && occursOn(e, key)) out.push({ id, e, day: key, ...jobPay(e) });
+    const plans = [...events].filter(([, e]) => isJob(e) && e.start && e.end && occursOn(e, key));
+    const k = kintaiOf(key);
+    if (k && k.off) continue; // 実績では働いていない（確定）
+    if (k && k.shift) {
+      const [id, e] = plans[0] || [null, { title: "バイト", start: k.shift.start, end: k.shift.end, job: true }];
+      out.push({ id, e, day: key, actual: true, diff: k.diff, ...jobPay(k.shift, k.shift.breakMin) });
+      continue;
+    }
+    for (const [id, e] of plans) out.push({ id, e, day: key, ...jobPay(e) });
   }
   return out;
+}
+// ---------- 勤怠の実績（users/{uid}/kintai/YYYY-MM-DD） ----------
+let kintaiRec = new Map();
+const KP = globalThis.KintaiParse;
+// その日の実績：{ shift: {start,end,breakMin,worked}, diff: 予定とずれているか, off: 確定して働いていない, rec }
+function kintaiOf(day) {
+  const r = kintaiRec.get(day);
+  if (!r || !KP) return null;
+  const plans = [...events].filter(([, e]) => isJob(e) && e.start && e.end && occursOn(e, day)).map(([, e]) => e);
+  const shift = KP.shiftOf(r);
+  if (shift) return { shift, rec: r, diff: !plans.length || plans[0].start !== shift.start || plans[0].end !== shift.end };
+  if (r.final) return { off: true, rec: r, diff: plans.length > 0 };
+  return null;
+}
+const hm = (min) => `${Math.floor(min / 60)}時間${min % 60 ? `${min % 60}分` : ""}`;
+function kintaiText(day) {
+  const k = kintaiOf(day);
+  if (!k) return null;
+  if (k.off) return { diff: k.diff, text: `勤怠の実績：働いていない（${k.rec.label || "休み"}）${k.diff ? "　予定はバイトでした" : ""}` };
+  const s = k.shift;
+  return { diff: k.diff, text: `勤怠の実績：${s.start}〜${k.rec.endNext ? "翌" : ""}${s.end}（実働${hm(s.worked)}${s.breakMin ? `・休憩${s.breakMin}分` : ""}）${k.rec.final ? "" : "・未確定"}${k.diff ? "　予定とずれています" : ""}` };
 }
 // 以前のシフト（kind: "shift"）は、バイトの印の付いた普通の予定に変える（時給は設定の初期値に）
 const migratingShift = new Set();
@@ -3207,6 +3245,133 @@ function renderHome() {
   if (alerts.size) for (const [id, a] of alerts) if (id.startsWith("bill_")) mb.append(el("p", "hint warn", `⚠ ${a.body}`));
 }
 
+// ---------- 勤怠の実績の取り込み（設定のバイトの下） ----------
+const KINTAI_URL = "https://asia-northeast1-my-planner-808b1.cloudfunctions.net/kintai";
+let kst = null; // サーバーから読んだ取得の状態
+let kstAt = 0, kstBusy = false, kstErr = null, kPaste = null;
+async function kintaiCall(op, post) {
+  const tok = await currentUser.getIdToken();
+  let res;
+  try {
+    res = await fetch(`${KINTAI_URL}?op=${op}`, { method: post ? "POST" : "GET", headers: { Authorization: "Bearer " + tok }, cache: "no-store" });
+  } catch {
+    throw new Error("勤怠のサーバーにつながりません。サーバーへの反映（firebase deploy）がまだか、通信が切れています。");
+  }
+  let j = null;
+  try { j = await res.json(); } catch { /* 下で扱う */ }
+  if (j && "stopped" in j) { kst = j; kstAt = Date.now(); }
+  if (!res.ok) throw new Error((j && j.error) || (res.status === 404 ? "勤怠のサーバーがまだありません。サーバーへの反映（firebase deploy）をしてください。" : "うまく処理できませんでした。"));
+  return j;
+}
+function rerenderKintai() {
+  const old = document.getElementById("set_kintai");
+  if (old) old.replaceWith(kintaiSection());
+}
+function kintaiLoad(force) {
+  if (!currentUser || kstBusy || (!force && Date.now() - kstAt < 60000)) return;
+  kstBusy = true;
+  kintaiCall("status").then(() => { kstErr = null; }, (e) => { kstErr = e.message; }).finally(() => { kstBusy = false; kstAt = Date.now(); rerenderKintai(); });
+}
+const dtLabel = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]}) ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+function kintaiSection() {
+  const sec = section("勤怠の実績（バイト先の勤怠システムから）");
+  sec.id = "set_kintai";
+  sec.append(el("p", "hint", "毎週水曜の朝、前の週にバイトがあれば「期間勤怠実績一覧」を1回だけ見にいきます（ログインして一覧を見るだけ。ボタンは押しません）。取った日は、給料の見込みを実績で計算します（予定とずれた日はカレンダーに⏱）。前の月の分は、今は貼り付けで取り込みます。"));
+  if (!kst) kintaiLoad(false);
+  const st = el("p", "kstat");
+  if (kstErr) st.append(el("span", "warn", kstErr));
+  else if (!kst) st.textContent = "状態を読み込み中…";
+  else {
+    const lines = [];
+    if (!kst.hasSecret) lines.push("勤怠システムのIDとパスワードがまだサーバーに登録されていません（README の手順）。");
+    if (kst.stopped) lines.push(`⚠ 自動の取得を止めています：${kst.reason || ""}`);
+    lines.push(kst.lastOk ? `最後に取得：${dtLabel(kst.lastOk)}（${kst.lastSaved ?? 0}日分を更新）` : "まだ取得していません");
+    if (kst.lastError && !kst.stopped) lines.push(`前回：${kst.lastError}`);
+    lines.forEach((t, i) => { if (i) st.append(el("br")); st.append(el("span", /⚠|まだサーバー/.test(t) ? "warn" : null, t)); });
+  }
+  sec.append(st);
+  const btns = el("div", "sbtns");
+  const now = el("button", "small primary", "今すぐ取得");
+  now.type = "button";
+  const left = kst && kst.lastManual ? 3600000 - (Date.now() - kst.lastManual) : 0;
+  now.disabled = kstBusy || !kst || kst.stopped || left > 0;
+  if (left > 0) now.textContent = `今すぐ取得（あと${Math.ceil(left / 60000)}分）`;
+  now.onclick = async () => {
+    kstBusy = true; now.disabled = true; now.textContent = "取得中…（30秒ほど）";
+    try {
+      const j = await kintaiCall("fetch", true);
+      const r = j.result || {};
+      toast(r.stopped ? `止めました：${r.reason}` : r.error ? r.error : r.ok ? `取得しました（${r.saved}日分を更新）` : "取得しませんでした");
+    } catch (e) { toast(e.message); }
+    kstBusy = false; rerenderKintai();
+  };
+  btns.append(now);
+  if (kst && kst.stopped) {
+    const rb = el("button", "small", "自動の取得を再開");
+    rb.type = "button";
+    rb.onclick = async () => {
+      if (!confirm("勤怠の自動取得を再開しますか？\n（ログインに失敗して止まったときは、先にサーバーのパスワードを直してください）")) return;
+      try { await kintaiCall("resume", true); toast("再開しました"); } catch (e) { toast(e.message); }
+      rerenderKintai();
+    };
+    btns.append(rb);
+  }
+  sec.append(btns);
+  const shape = kst && (kst.diag || kst.listShape);
+  if (shape) {
+    const det = el("details", "kdiag");
+    det.append(el("summary", null, kst.diag ? "読み取れなかったページの形（Claude に渡す）" : "一覧ページの形（前の月の自動取得に対応するとき Claude に渡す）"));
+    det.append(el("p", "hint", "個人情報（名前・ID・勤務の中身）は含みません。「コピー」して Claude に貼ってください。"));
+    const pre = el("pre", null, shape);
+    const cb = el("button", "small", "コピー");
+    cb.type = "button";
+    cb.onclick = () => navigator.clipboard.writeText(shape).then(() => toast("コピーしました"), () => toast("コピーできませんでした"));
+    det.append(cb, pre);
+    sec.append(det);
+  }
+  // 貼り付け取り込み（自動で取れないとき・前の月の分など）
+  const pd = el("details", "kpaste");
+  if (kPaste) pd.open = true;
+  pd.append(el("summary", null, "貼り付けで取り込む"));
+  pd.append(el("p", "hint", "勤怠システム（スマホ版）の「期間勤怠実績一覧」を開き、画面の文字を全部コピーして貼ってください。上の「2026/12/1 -2026/12/31」の行も含めてください。"));
+  const ta = el("textarea");
+  ta.rows = 5;
+  ta.placeholder = "ここに貼り付け";
+  ta.value = kPaste ? kPaste.text : "";
+  const rd = el("button", "small", "読み取る");
+  rd.type = "button";
+  const prev = el("div", "kprev");
+  const show = () => {
+    prev.textContent = "";
+    if (!kPaste) return;
+    const today = ymd(new Date());
+    const days = kPaste.r.days.filter((d) => d.date <= today && (d.start || d.final));
+    if (!days.length) { prev.append(el("p", "warn", "読み取れる日がありませんでした。一覧の画面の文字をそのまま貼ってください。")); return; }
+    const ul = el("ul", "klist");
+    for (const d of days) {
+      const sh = KP.shiftOf(d);
+      ul.append(el("li", null, `${md(d.date)}(${WEEK[parseYmd(d.date).getDay()]}) ${sh ? `${sh.start}〜${d.endNext ? "翌" : ""}${sh.end} 実働${hm(sh.worked)}` : d.label || "勤務なし"}・${d.status || "状態不明"}`));
+    }
+    const sv = el("button", "small primary", `${days.length}日分を保存`);
+    sv.type = "button";
+    sv.onclick = async () => {
+      const puts = days.map((d) => setDoc(userDoc("kintai", d.date), { date: d.date, label: d.label, start: d.start, end: d.end, endNext: d.endNext, workMin: d.workMin, status: d.status, final: d.final, src: "paste", fetchedAt: serverTimestamp() }));
+      try { await Promise.all(puts); toast(`${days.length}日分の実績を保存しました`); kPaste = null; rerenderKintai(); } catch (e) { saveError(e); }
+    };
+    prev.append(ul, sv);
+  };
+  rd.onclick = () => {
+    if (!KP) { toast("読み取りの部品が読み込めていません。再読み込みしてください"); return; }
+    const text = ta.value.slice(0, 200000);
+    kPaste = { text, r: KP.parse(text, { today: ymd(new Date()) }) };
+    show();
+  };
+  show();
+  pd.append(ta, rd, prev);
+  sec.append(pd);
+  return sec;
+}
+
 // ---------- 設定の画面 ----------
 function openSettings(focus) {
   showView("settings");
@@ -3261,6 +3426,7 @@ function renderSettings() {
     saveSettings({ wage: w, breaks }).then(() => toast("バイトの設定を保存しました"));
   }));
   box.append(job);
+  box.append(kintaiSection());
   // 時間割
   const tt = section("時間割（学期・時限の時刻）");
   tt.id = "set_term";
