@@ -1,13 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 自分のデータ（users/自分のID/...）だけ読み書きできる。他人のデータには一切アクセスできない。
+    // 以前の自分用のデータ（users/自分のID/...）。設定の「自分用のデータを消す」で消し終わったら、この許可も外す。
     match /users/{userId}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-    // 通知が止まっているかどうか（サーバーだけが書き込む。ログインしていれば読める）
-    match /status/{docId} {
-      allow read: if request.auth != null;
     }
 
     // ---------- 共有スペース（spaces/ホストのID） ----------

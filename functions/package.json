@@ -1,11 +1,11 @@
 {
   "name": "my-planner-functions",
   "private": true,
-  "description": "my-planner の通知を送るサーバー側プログラム",
+  "description": "my-planner の Discord 日程調整・共有メモのサーバー側プログラム",
   "main": "index.js",
   "engines": { "node": "22" },
   "scripts": {
-    "test": "node test/lib.test.js && node test/discord.test.js && node test/activity.test.js && node test/board.test.js && node test/kintai.test.js"
+    "test": "node test/discord.test.js && node test/activity.test.js"
   },
   "dependencies": {
     "firebase-admin": "^14.6.0",
