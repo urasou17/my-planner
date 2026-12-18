@@ -168,7 +168,7 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   let res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
   assert.equal(res.status, 200, JSON.stringify(res.json));
   assert.equal(res.json.result.ok, true);
-  assert.deepEqual(s.log.map((x) => x.path), ["", "MblActLogin", "MblActLogin@act=submit", "Menu-1", "MblActAttendanceRecordTermInfo", "MblActLogout"]);
+  assert.deepEqual(s.log.map((x) => x.path), ["", "MblActLogin", "MblActLogin@act=submit", "Menu-1", "MblActAttendanceRecordTermInfo", "MblActInputAttendanceRecord", "MblActLogout"]);
   assert.ok(s.log.every((x) => /Safari/.test(x.ua)));
   assert.equal(s.log[2].body.userPass, "pw");
   assert.ok(sleeps.length >= 2 && sleeps.every((x) => x <= 3000));
@@ -199,7 +199,7 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
   assert.deepEqual(res.json.result.months.sort(), ["2026-11", "2026-12"]);
   assert.ok(db.data.get("users/owner/kintai/2026-11-24").final);
-  assert.deepEqual(s.log.map((x) => x.path).slice(-3), ["MblActAttendanceRecordTermInfo", "MblActAttendanceRecordTermInfo@act=submit", "MblActLogout"]);
+  assert.deepEqual(s.log.map((x) => x.path).slice(-4), ["MblActAttendanceRecordTermInfo", "MblActAttendanceRecordTermInfo@act=submit", "MblActInputAttendanceRecord", "MblActLogout"]);
   const prevPost = s.log.find((x) => x.path === "MblActAttendanceRecordTermInfo@act=submit");
   assert.deepEqual(prevPost.body, { srwToken: "TKN123", termStart: "2026/12/1", move: "prev" }); // 期間提出などのボタンの値は送らない
   assert.ok(res.json.listShape && !res.json.listShape.includes("TKN123"));
@@ -342,6 +342,68 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   const lb = JSON.parse(res.json.listBody);
   assert.equal(lb.found.days, 0);
   assert.ok(lb.scriptHints.includes("collapsible"));
+
+  // ---------- 日ごとの画面（時給1〜4の時間）。本物の画面の形をまねたもの ----------
+  const { parseDayPage, toMinutes } = require("../kintai");
+  assert.deepEqual(["04時間 30分", "4:30", "0430", "4.5", "4", "00時間 00分", ""].map(toMinutes), [270, 270, 270, 270, 240, 0, 0]);
+  const wageBox = (n, vals) => `<div class="box"><div class="hd">時給${n}入力欄</div>${["通常", "法定外", "深夜", "週40h超"].map((l, i) => `<div><label>${l}</label><input type="text" name="w${n}_${i}" value="${vals[i]}"><i></i></div>`).join("")}</div>`;
+  const DAYPAGE = (w1, w2, w3, jitsu) => `<html><body><h1>日次勤怠エリア入力</h1><h1>2026/12/3</h1><div>勤務情報</div><select><option selected>ｼﾌﾄ勤務</option></select>
+    <input type="text" value="当日 17時00分"> ~ <input type="text" value="当日 21時30分"><table><tr><td>打刻時刻</td><td>: 16:56--21:32</td></tr></table>
+    <div>休暇実績情報</div>${wageBox(1, w1)}${wageBox(2, w2)}${wageBox(3, w3)}${wageBox(4, ["00時間 00分", "00時間 00分", "00時間 00分", "00時間 00分"])}
+    <div>所定内の不就労時間</div><div>勤務実績情報</div><table><tr><td>実働</td><td>: ${jitsu}</td></tr><tr><td>深夜</td><td>: 0時間0分</td></tr></table>
+    <button>登録</button></body></html>`;
+  const Z = "00時間 00分";
+  let dp = parseDayPage(DAYPAGE([Z, Z, Z, Z], ["04時間 30分", Z, Z, Z], [Z, Z, Z, Z], "4時間30分"));
+  assert.deepEqual(dp, { wages: { 2: { n: 270, o: 0, ni: 0, w: 0 } }, jitsu: 270, mode: "excl", ok: true });
+  dp = parseDayPage(DAYPAGE(["01時間 30分", Z, Z, Z], ["01時間 00分", Z, Z, Z], ["01時間 45分", Z, Z, Z], "4時間15分"));
+  assert.deepEqual(Object.keys(dp.wages), ["1", "2", "3"]);
+  assert.equal(dp.ok, true);
+  assert.equal(parseDayPage(DAYPAGE(["01時間 00分", Z, Z, Z], [Z, Z, Z, Z], [Z, Z, Z, Z], "4時間15分")).ok, false); // 実働と合わない
+  assert.equal(parseDayPage("<p>ほかの画面</p>"), null);
+
+  // 一覧 → 働いた日の日ごとの画面（まだ読んでいない日だけ）→ ログアウト
+  function daySite({ dayShape = true } = {}) {
+    const base = realSite();
+    const log = base.log;
+    const fetch = async (url, opt) => {
+      const u = new URL(url);
+      const path = u.pathname.replace("/self-workflow/cws/mbl/", "");
+      if (path === "MblActInputAttendanceRecord") {
+        log.push({ method: opt.method, path: `${path}?${u.searchParams.get("ki-date")}`, body: null });
+        const html = (h) => ({ status: 200, headers: new Headers({ "content-type": "text/html; charset=UTF-8" }), arrayBuffer: async () => new TextEncoder().encode(h).buffer });
+        if (!dayShape) return html("<p>エラー</p>");
+        if (u.searchParams.get("ki-date") === "20261203") return html(DAYPAGE([Z, Z, Z, Z], ["03時間 30分", Z, Z, Z], [Z, Z, Z, Z], "3時間30分"));
+        return html(DAYPAGE(["01時間 00分", Z, Z, Z], [Z, Z, Z, Z], ["02時間 00分", Z, Z, Z], "3時間00分"));
+      }
+      return base.fetch(url, opt);
+    };
+    return { fetch, log };
+  }
+  clock = Date.parse("2026-12-18T10:00:00+09:00");
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = daySite();
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.ok(res.json.result.ok, JSON.stringify(res.json));
+  assert.deepEqual(s.log.map((x) => x.path).slice(-4), ["MblActAttendanceRecordTermInfo", "MblActInputAttendanceRecord?20261208", "MblActInputAttendanceRecord?20261203", "MblActLogout"]);
+  assert.ok(s.log.every((x) => x.method === "GET" || x.path === "MblActLogin@act=submit")); // 日ごとの画面は見るだけ
+  assert.deepEqual(db.data.get("users/owner/kintai/2026-12-03").wages, { 2: { n: 210, o: 0, ni: 0, w: 0 } });
+  assert.deepEqual(db.data.get("users/owner/kintai/2026-12-08").wages, { 1: { n: 60, o: 0, ni: 0, w: 0 }, 3: { n: 120, o: 0, ni: 0, w: 0 } });
+  assert.ok(JSON.parse(res.json.dayBody).text.includes("時給1入力欄"));
+  // 次の回：確定して時給も読んだ日（12/3）は見にいかない。未確定の日（12/8）はもう一度見る
+  clock += 2 * 3600 * 1000;
+  s = daySite();
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.deepEqual(s.log.filter((x) => x.path.startsWith("MblActInputAttendanceRecord")).map((x) => x.path), ["MblActInputAttendanceRecord?20261208"]);
+  // 日ごとの画面の形が違えば、1日だけ見てやめ、止めずに知らせる（今月の一覧は保存）
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = daySite({ dayShape: false });
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.equal(s.log.filter((x) => x.path.startsWith("MblActInputAttendanceRecord")).length, 1);
+  assert.match(res.json.lastError, /時給◯入力欄/);
+  assert.ok(!res.json.stopped && db.data.get("users/owner/kintai/2026-12-03").start === "18:00");
 
   console.log("kintai.test.js: OK");
 })().catch((e) => { console.error(e); process.exit(1); });

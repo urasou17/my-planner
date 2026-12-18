@@ -1,7 +1,8 @@
 // 勤怠システム（COMPANY のモバイル版）から、バイトの実績を週1回だけ取ってくる
 // 会社の許可あり。会社のサーバーに負担をかけないための決まり（設計: claude/my-planner-v2-spec.md）:
 // - 自動は週1回（水曜の早朝）。前の週にバイトがなく、取り直す日もなければ取りにいかない
-// - 1回は「ログイン → 一覧1ページ（必要なら「←」で前の月も1ページ）→ ログアウト」だけ。ページの間は数秒あけ、並べて取りにいかない
+// - 1回は「ログイン → 一覧1ページ（必要なら「←」で前の月も1ページ）→ 働いた日の日ごとの画面（まだ読んでいない日だけ・最大10）→ ログアウト」だけ。
+//   ページの間は数秒あけ、並べて取りにいかない。日ごとの画面は見るだけ（GET。保存などのボタンは押さない）
 // - 見るだけ。送信（POST）はログインと、一覧の「←」（前の月の表示。持ち主が例外として認めた）だけ。打刻・入力・期間提出・→ には触らない
 // - スマホのブラウザとして振る舞う（持ち主の判断。2026-12-18）
 // - 確定した日は取り直さない（保存済みの確定した日は書き換えない）
@@ -14,6 +15,9 @@ const { occursOn } = require("./lib");
 
 const BASE = "https://chhd-cws.company.works-hi.com/self-workflow/cws/mbl/";
 const LIST = "MblActAttendanceRecordTermInfo";
+// 日ごとの画面（一覧で日付を押すと開く「日次勤怠エリア入力」）。見るだけ（GET）。時給1〜4ごとの時間が入っている
+const DAY = (date) => `MblActInputAttendanceRecord?ki-date=${date.replace(/-/g, "")}&back-btn=true`;
+const MAX_DAY_PAGES = 10; // 1回に見る日ごとの画面の上限（会社のサーバーに負担をかけないため。残りは次の回）
 // スマホの Safari と同じ名乗り（持ち主の判断）
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 const GAP_MS = 3000; // ページとページのあいだ
@@ -118,6 +122,51 @@ function termFromForm(html) {
   const [y, mo] = a.split("-").map(Number);
   return { start: a, end: `${y}-${String(mo).padStart(2, "0")}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, "0")}` };
 }
+// 時間の書き方のゆれを分に（「04時間 30分」「04:30」「0430」「4.5」など）
+function toMinutes(v) {
+  const t = String(v || "").replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).trim();
+  if (!t) return 0;
+  let m = t.match(/(\d{1,3})\s*時間\s*(\d{1,2})\s*分/);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  if ((m = t.match(/^(\d{1,3})\s*時間$/))) return Number(m[1]) * 60;
+  if ((m = t.match(/^(\d{1,2})\s*分$/))) return Number(m[1]);
+  if ((m = t.match(/^(\d{1,3}):(\d{2})$/))) return Number(m[1]) * 60 + Number(m[2]);
+  if ((m = t.match(/^(\d{1,2})(\d{2})$/))) return Number(m[1]) * 60 + Number(m[2]);
+  if ((m = t.match(/^(\d{1,2})\.(\d+)$/))) return Math.round(Number(t) * 60);
+  if ((m = t.match(/^\d{1,2}$/))) return Number(t) * 60;
+  return NaN;
+}
+// 日ごとの画面から、時給1〜4の「通常・法定外・深夜・週40h超」の時間（分）と実働を読む
+// 返り値: { wages: { "1": { n, o, ni, w }, ... }（時間のある時給だけ）, jitsu: 実働（分）, mode: "excl"/"overlap"/null, ok }
+function parseDayPage(html) {
+  const h = String(html || "");
+  const heads = [...h.matchAll(/時給\s*([1-4１-４])\s*入力欄/g)];
+  if (!heads.length) return null;
+  const KEYS = { 通常: "n", 法定外: "o", 深夜: "ni", 週40h超: "w" };
+  const wages = {};
+  let bad = false;
+  heads.forEach((hd, i) => {
+    const k = String(hd[1]).replace(/[１-４]/, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+    const end = i + 1 < heads.length ? heads[i + 1].index : (h.slice(hd.index).search(/所定内の不就労時間|遅刻情報|勤務実績情報/) + hd.index);
+    const part = h.slice(hd.index, end > hd.index ? end : undefined);
+    const w = { n: 0, o: 0, ni: 0, w: 0 };
+    for (const m of part.matchAll(/(通常|法定外|深夜|週40h超)[\s\S]{0,400}?<input\b([^>]*)>/g)) {
+      const val = unesc(attrs(`<input ${m[2]}>`).value || "");
+      const min = toMinutes(val);
+      if (Number.isNaN(min)) bad = true; else w[KEYS[m[1]]] = min;
+    }
+    if (w.n || w.o || w.ni || w.w) wages[k] = w;
+  });
+  const jt = htmlToText(h).match(/実働\s*[:：]?\s*(\d{1,2})\s*時間\s*(\d{1,2})\s*分/);
+  const jitsu = jt ? Number(jt[1]) * 60 + Number(jt[2]) : null;
+  const sum = (f) => Object.values(wages).reduce((a, x) => a + f(x), 0);
+  let mode = null;
+  if (jitsu != null) {
+    if (sum((x) => x.n + x.o + x.w + x.ni) === jitsu) mode = "excl";
+    else if (sum((x) => x.n + x.o + x.w) === jitsu) mode = "overlap";
+  }
+  return { wages, jitsu, mode, ok: !bad && Object.keys(wages).length > 0 && mode != null };
+}
 function parsePage(html, today) {
   const t = termFromForm(html);
   return parse(html, { today, term: t || undefined });
@@ -201,7 +250,7 @@ function createClient({ fetch, sleep }) {
 
 // ---------- 1回分の取得 ----------
 // months: ["2026-12", "2026-11"] のように、今の月と（必要なら）前の月
-async function fetchMonths({ fetch, sleep, id, password, months, thisMonth }) {
+async function fetchMonths({ fetch, sleep, id, password, months, thisMonth, needDetail = () => false, today = null }) {
   const c = createClient({ fetch, sleep });
   const login = await c.page(BASE);
   const lf = forms(login.html).find((f) => f.fields.some((x) => x.type === "password"));
@@ -230,6 +279,19 @@ async function fetchMonths({ fetch, sleep, id, password, months, thisMonth }) {
       const got = await gotoPrev(c, list, r.term.start);
       if (got.result) out[monthOf(got.result.term.start)] = got.result;
       else out._prevError = { message: "前の月の一覧は取れませんでした。前の月の分は、貼り付けで取り込んでください。", diag: got.diag };
+    }
+    // 働いた日の「日ごとの画面」を見て、時給1〜4ごとの時間を読む（まだ読んでいない日だけ。新しい日から、1回に上限まで）
+    const days = Object.keys(out).filter((k) => /^\d{4}-\d{2}$/.test(k)).flatMap((k) => out[k].days)
+      .filter((d) => d.start && (!today || d.date <= today) && needDetail(d.date))
+      .sort((a, b) => b.date.localeCompare(a.date)).slice(0, MAX_DAY_PAGES);
+    for (const d of days) {
+      let pg;
+      try { pg = await c.page(DAY(d.date)); } catch (e) { out._dayError = `日ごとの画面が開けませんでした（${e.message}）`; break; }
+      const r = parseDayPage(pg.html);
+      if (!out._dayBody) out._dayBody = bodyOf(pg.html);
+      if (!r) { out._dayError = "日ごとの画面に「時給◯入力欄」が見つかりませんでした。"; break; } // 形が違うので、ほかの日も見にいかない
+      if (Object.keys(r.wages).length) { d.wages = r.wages; d.wmode = r.mode || "excl"; d.wcheck = r.ok; }
+      if (!r.ok && Object.keys(r.wages).length) out._dayError = `${d.date.slice(5).replace("-", "/")} の時給ごとの時間が、実働と合いませんでした（読み取り方を確かめます）。`;
     }
   } finally {
     if (loggedIn) { try { await c.page("MblActLogout"); } catch { /* ログアウトに失敗しても、しばらくすれば切れる */ } }
@@ -319,9 +381,12 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
       for (const d of results[m].days) {
         if (d.date > today) continue;
         const old = saved[d.date];
-        if (old && old.final && old.src !== "paste") continue;
+        if (old && old.final && old.src !== "paste" && (old.wages || !d.wages)) continue;
         const rec = { date: d.date, label: d.label, start: d.start, end: d.end, endNext: d.endNext, workMin: d.workMin, status: d.status, final: d.final, src: "auto" };
-        if (old && ["label", "start", "end", "endNext", "workMin", "status", "final", "src"].every((k) => (old[k] ?? null) === (rec[k] ?? null))) continue;
+        if (d.wages) Object.assign(rec, { wages: d.wages, wmode: d.wmode, wcheck: d.wcheck });
+        else if (old && old.wages) Object.assign(rec, { wages: old.wages, wmode: old.wmode ?? null, wcheck: old.wcheck ?? null }); // 前に読んだ時給ごとの時間は残す
+        const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+        if (old && ["label", "start", "end", "endNext", "workMin", "status", "final", "src", "wages", "wmode", "wcheck"].every((k) => same(old[k], rec[k]))) continue;
         batch.set(db.doc(`users/${uid}/kintai/${d.date}`), { ...rec, fetchedAt: FieldValue.serverTimestamp() });
         n++;
       }
@@ -362,9 +427,12 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
     }
     await stRef.set({ lastRun: FieldValue.serverTimestamp(), ...(manual ? { lastManual: nowMs } : {}) }, { merge: true });
     try {
-      const results = await fetchMonths({ fetch, sleep, id, password, months, thisMonth });
+      const known = await savedDays(uid, months);
+      const needDetail = (date) => !(known[date] && known[date].wages && known[date].final);
+      const results = await fetchMonths({ fetch, sleep, id, password, months, thisMonth, needDetail, today });
       const n = await save(uid, results, today);
-      const upd = { lastOk: FieldValue.serverTimestamp(), lastError: results._prevError ? results._prevError.message : null, lastSaved: n,
+      const upd = { lastOk: FieldValue.serverTimestamp(), lastError: [results._prevError && results._prevError.message, results._dayError].filter(Boolean).join(" ") || null, lastSaved: n,
+        dayBody: results._dayBody ? JSON.stringify(results._dayBody, null, 1).slice(0, 9000) : null,
         months: Object.keys(results).filter((k) => !k.startsWith("_")), diag: results._prevError && results._prevError.diag ? JSON.stringify(results._prevError.diag).slice(0, 6000) : null,
         listShape: results._shape ? JSON.stringify(results._shape).slice(0, 6000) : null,
         listBody: results._body ? JSON.stringify(results._body, null, 1).slice(0, 9000) : null };
@@ -412,7 +480,7 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
     const s = await state();
     const t = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : typeof v === "number" ? v : null);
     return {
-      stopped: !!s.stopped, reason: s.reason || null, diag: s.diag || null, listShape: s.listShape || null, listBody: s.listBody || null,
+      stopped: !!s.stopped, reason: s.reason || null, diag: s.diag || null, listShape: s.listShape || null, listBody: s.listBody || null, dayBody: s.dayBody || null,
       lastRun: t(s.lastRun), lastOk: t(s.lastOk), lastManual: t(s.lastManual), lastError: s.lastError || null,
       lastSaved: s.lastSaved ?? null, months: s.months || [], hasSecret: (() => { const x = secrets(); return !!(x.id && x.password); })()
     };
@@ -420,5 +488,5 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
   return { run, handle, isOwner, publicState };
 }
 
-module.exports = { createKintai, fetchMonths, forms, shapeOf, bodyOf, termFromForm, weekPlan, KintaiError, BASE, UA };
+module.exports = { createKintai, fetchMonths, forms, shapeOf, bodyOf, termFromForm, parseDayPage, toMinutes, weekPlan, KintaiError, BASE, UA };
 

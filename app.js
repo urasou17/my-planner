@@ -231,8 +231,8 @@ onAuthStateChanged(auth, (user) => {
   // 授業・口座・カード・お金の記録・サブスク・お知らせ
   for (const [name, setter] of [
     ["classes", (m) => { classes = m; }], ["accounts", (m) => { accounts = m; }], ["cards", (m) => { cards = m; }],
-    ["money", (m) => { money = m; wageMemo = null; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }],
-    ["kintai", (m) => { kintaiRec = m; wageMemo = null; scheduleKintaiSync(); }]
+    ["money", (m) => { money = m; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }],
+    ["kintai", (m) => { kintaiRec = m; scheduleKintaiSync(); }]
   ]) {
     unsubs.push(onSnapshot(collection(db, "users", user.uid, name), (snap) => {
       const m = new Map();
@@ -626,8 +626,7 @@ function renderShiftSum(year, month) {
   box.append(el("span", "sslabel", `${month + 1}月のバイト`), el("span", "ssval", `${js.length}回・${h}時間${m ? `${m}分` : ""}`),
     el("span", "sspay", estText(pay)));
   const pd = paydayOf(year, month + 1);
-  const wi = wageInfo();
-  box.append(el("span", "ssnote", wi.wage == null ? "最初の給料が入ると、実際の時給から見込みを出します" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。${nAct ? `${nAct}回は勤怠の実績で計算。` : ""}時給は実績から約${yen(Math.round(wi.wage))}（${wi.month}月分の給料から）。深夜（22時〜翌5時）は1.25倍`));
+  box.append(el("span", "ssnote", pay == null ? "勤怠の実績（日ごとの時給1〜4の時間）が取れると、見込みを出します" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。${nAct ? `${nAct}回は勤怠の実績（時給ごとの時間）で計算、` : ""}ほかは近い実績の時給で計算`));
 }
 
 function renderCalendar() {
@@ -2196,31 +2195,54 @@ function jobMin(e, brk) {
   night = Math.min(night, worked);
   return { worked, night, wt: worked + 0.25 * night };
 }
-// 実際の時給：入金済みの給料 ÷ その給料の対象月（前の月）の実績の勤務時間（深夜は1.25倍として数える）。一番新しい給料から出す
-var wageMemo = null; // money・kintai が変わったら作り直す
-function wageInfo() {
-  if (wageMemo) return wageMemo;
-  wageMemo = { wage: null };
-  const sal = [...money].filter(([id, r]) => /^salary_\d{4}-\d{2}$/.test(id) && !r.planned && Number(r.amount) > 0).sort((a, b) => b[0].localeCompare(a[0]));
-  for (const [id, r] of sal) {
-    const [y, m] = id.slice(7).split("-").map(Number);
-    const tm = new Date(y, m - 2, 1); // 対象月（給料日の前の月）
-    const last = new Date(tm.getFullYear(), tm.getMonth() + 1, 0).getDate();
-    let wt = 0;
-    for (let d = 1; d <= last; d++) {
-      const k = kintaiOf(ymd(new Date(tm.getFullYear(), tm.getMonth(), d)));
-      if (k && k.shift) wt += jobMin(k.shift, k.shift.breakMin).wt;
-    }
-    if (wt > 0) { wageMemo = { wage: (Number(r.amount) * 60) / wt, month: tm.getMonth() + 1, year: tm.getFullYear(), amount: Number(r.amount) }; break; }
+// ---------- 時給（時給1〜4。値は持ち主から：時給1 2,000円・時給2 1,200円・時給3 1,136円。設定で直せる） ----------
+const RATE_DEFAULT = { 1: 2000, 2: 1200, 3: 1136, 4: null };
+function rates() {
+  const r = { ...RATE_DEFAULT };
+  const sv = settings.rates || {};
+  for (const k of ["1", "2", "3", "4"]) if (k in sv) r[k] = sv[k] == null || sv[k] === "" ? null : Number(sv[k]);
+  return r;
+}
+// 勤怠の実績の「時給ごとの時間」からその日の給料を出す（法定外・週40h超は1.25倍、深夜は時間が別なら1.25倍・重なりなら0.25倍の上乗せ）
+function dayPayOf(rec) {
+  if (!rec || !rec.wages) return null;
+  const R = rates();
+  let pay = 0, min = 0;
+  for (const [k, v] of Object.entries(rec.wages)) {
+    const n = v.n || 0, o = v.o || 0, ni = v.ni || 0, w = v.w || 0;
+    const r = Number(R[k]);
+    if (!r) { if (n || o || ni || w) return null; continue; } // 時給の分からない時間がある
+    if (rec.wmode === "overlap") { pay += r * (n + 1.25 * (o + w) + 0.25 * ni) / 60; min += n + o + w; }
+    else { pay += r * (n + 1.25 * (o + w + ni)) / 60; min += n + o + w + ni; }
   }
-  return wageMemo;
+  return min > 0 ? { pay, min, rate: pay / (min / 60) } : null;
 }
-// 働いた時間と給料の見込み（時給がまだ出せないときは pay が null）
-function jobPay(e, brk) {
+// まだ実績のない予定の時給：実績（時給ごとの時間が分かる日）のうち、長さが一番近い勤務の平均の時給（同じなら新しいほう）
+function refRate(spanMin) {
+  if (!KP) return null;
+  const today = ymd(new Date());
+  let best = null;
+  for (const [day, r] of kintaiRec) {
+    if (day > today) continue;
+    const dp = dayPayOf(r);
+    const sh = KP.shiftOf(r);
+    if (!dp || !sh) continue;
+    const d = Math.abs(sh.span - spanMin);
+    if (!best || d < best.d || (d === best.d && day > best.day)) best = { d, day, rate: dp.rate };
+  }
+  return best ? best.rate : null;
+}
+const spanOf = (e) => { const s = toMin(e.start), e0 = toMin(e.end); return (e0 <= s ? e0 + 1440 : e0) - s; };
+// 働いた時間と給料の見込み。rec（勤怠の実績）に時給ごとの時間があればそれで、なければ近い実績の時給で。出せないときは pay が null
+function jobPay(e, brk, rec) {
   const r = jobMin(e, brk);
-  const w = wageInfo().wage;
-  return { ...r, pay: w == null ? null : Math.round((w * r.wt) / 60) };
+  const dp = dayPayOf(rec);
+  if (dp) return { ...r, pay: Math.round(dp.pay) };
+  if (!e.start || !e.end) return { ...r, pay: 0 };
+  const rate = refRate(spanOf(e));
+  return { ...r, pay: rate == null ? null : Math.round((rate * r.wt) / 60) };
 }
+const rateText = () => { const R = rates(); return ["1", "2", "3", "4"].filter((k) => R[k]).map((k) => `時給${k} ${yen(R[k])}`).join("・"); };
 const sumPay = (list) => (list.some((x) => x.pay == null) ? null : list.reduce((a, x) => a + x.pay, 0));
 const estText = (v) => (v == null ? "見込みなし" : `見込み ${yen(v)}`);
 // その月のバイト（繰り返しも1回ずつ数える）
@@ -2235,7 +2257,7 @@ function jobsIn(year, month) {
     if (k && k.shift) {
       const id = `kintai_${key}`;
       const e = events.get(id) || { title: k.title, start: k.shift.start, end: k.shift.end, job: true };
-      out.push({ id: events.has(id) ? id : null, e, day: key, actual: true, diff: k.diff, ...jobPay(k.shift, k.shift.breakMin) });
+      out.push({ id: events.has(id) ? id : null, e, day: key, actual: true, diff: k.diff, ...jobPay(k.shift, k.shift.breakMin, k.rec) });
       continue;
     }
     for (const [id, e] of events) if (isJob(e) && e.start && e.end && occursOn(e, key)) out.push({ id, e, day: key, ...jobPay(e, e.kintai ? e.breakMin : null) });
@@ -2308,7 +2330,8 @@ function kintaiText(day) {
   const planT = k.plan ? `予定は${k.plan.start}〜${k.plan.end}` : "予定にはなかった日";
   if (k.off) return { diff: k.diff, text: `勤怠の実績：働いていない（${k.rec.label || "休み"}）${k.diff ? `　${planT}` : ""}` };
   const s = k.shift;
-  return { diff: k.diff, text: `勤怠の実績：${s.start}〜${k.rec.endNext ? "翌" : ""}${s.end}（実働${hm(s.worked)}${s.breakMin ? `・休憩${s.breakMin}分` : ""}）${k.rec.final ? "" : "・未確定"}${k.diff ? `　${planT}` : ""}` };
+  const wg = k.rec.wages ? Object.entries(k.rec.wages).map(([n, v]) => `時給${n} ${hm((v.n || 0) + (v.o || 0) + (v.w || 0) + (k.rec.wmode === "overlap" ? 0 : v.ni || 0))}`).join("・") : "";
+  return { diff: k.diff, text: `勤怠の実績：${s.start}〜${k.rec.endNext ? "翌" : ""}${s.end}（実働${hm(s.worked)}${s.breakMin ? `・休憩${s.breakMin}分` : ""}${wg ? `・${wg}` : ""}）${k.rec.final ? "" : "・未確定"}${k.diff ? `　${planT}` : ""}` };
 }
 // 以前のシフト（kind: "shift"）は、バイトの印の付いた普通の予定に変える（時給は設定の初期値に）
 const migratingShift = new Set();
@@ -2963,7 +2986,7 @@ $("#mAmount").addEventListener("input", () => {
   if (r && r.auto === "salary") $("#mSalaryInfo").textContent = salaryInfoText(r, $("#mAmount").value);
 });
 function salaryInfoText(r, amount) {
-  if (r.estimate == null) return "見込みなし（最初の給料なので、実際の時給はこの金額から出します）。振り込まれた金額と入金日を入れてください";
+  if (r.estimate == null) return "見込みなし。振り込まれた金額と入金日を入れてください";
   return `見込み ${yen(r.estimate)}。振り込まれた金額と入金日を入れてください（見込みとの差：${yen((Number(amount) || 0) - (Number(r.estimate) || 0))}）`;
 }
 
@@ -3312,7 +3335,7 @@ function renderHome() {
   }
   const pd = nextPayday();
   const est = salaryEstimate(pd.getFullYear(), pd.getMonth());
-  add(`次の給料日 ${dueLabel(ymd(pd))}`, est.pay == null ? (est.n ? "見込みなし（最初の給料が入ると、実際の時給から出します）" : "バイトなし") : `見込み ${yen(est.pay)}`);
+  add(`次の給料日 ${dueLabel(ymd(pd))}`, est.pay == null ? (est.n ? "見込みなし（勤怠の実績が取れると出します）" : "バイトなし") : `見込み ${yen(est.pay)}`);
   mb.append(kv);
   for (const [id, r] of money) {
     if (r.auto !== "salary" || !r.planned || r.date > today) continue;
@@ -3496,14 +3519,21 @@ const DAY_OPTS = [...Array(31)].map((_, i) => [i + 1, i === 30 ? "31日（月末
 function renderSettings() {
   const box = $("#settingsBox");
   box.textContent = "";
-  // バイト（時給・休憩は手で入れない。実績から自動で出す）
+  // バイト（時給は時給1〜4の値だけ。どの時間がどの時給かと休憩は、勤怠の実績から自動で出す）
   const job = section("バイト（時給・休憩）");
   job.id = "set_job";
-  const wi = wageInfo();
-  job.append(el("p", null, wi.wage == null
-    ? "時給：まだ出せません（最初の給料の金額を入れると、その月の勤怠の実績から実際の時給を出します）。それまで給料の見込みは「見込みなし」です。"
-    : `時給：約${yen(Math.round(wi.wage))}（${wi.year}年${wi.month}月分の給料 ${yen(wi.amount)} ÷ その月の実績の勤務時間。深夜22時〜翌5時は1.25倍として数えます）`));
-  job.append(el("p", "hint", "休憩：勤怠の実績の休憩をそのまま使います。まだ実績のない予定は、実績のうち長さが一番近い勤務の休憩を使います（実績がなければ休憩なし）。"));
+  job.append(el("p", "hint", "給料は、勤怠の実績の日ごとの「時給1〜4の時間」×下の時給で出します（法定外・週40h超・深夜は1.25倍）。まだ実績のない予定は、長さが一番近い実績の平均の時給で見込みます。休憩も実績のまま（実績のない予定は長さが近い実績の休憩）。"));
+  const R = rates();
+  const rin = ["1", "2", "3", "4"].map((k) => {
+    const i = inp("number", R[k] ?? "", { inputmode: "numeric", min: "0", max: "100000", placeholder: k === "4" ? "使っていなければ空" : "" });
+    job.append(field(`時給${k}（円）`, i));
+    return [k, i];
+  });
+  job.append(saveBtn("時給を保存", () => {
+    const v = {};
+    for (const [k, i] of rin) v[k] = i.value === "" ? null : Math.max(0, Math.min(100000, Math.round(Number(i.value) || 0)));
+    saveSettings({ rates: v }).then(() => toast("時給を保存しました"));
+  }));
   box.append(job);
   box.append(kintaiSection());
   // 時間割
