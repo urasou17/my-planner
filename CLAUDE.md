@@ -14,7 +14,7 @@
   - 無料の範囲の8割に近づくと自動で止め、`status/notify` に記録→アプリの背景色が変わる。翌日／翌月（米国太平洋時間）に自動で再開
   - 反映は持ち主のPCで `firebase deploy --only firestore,functions`（手順は README）
 - 画面は下のタブで切り替える（PayPay のような下部タブ）。今は「ホーム」「カレンダー」「追加」（真ん中）「家計簿」「メモ」の5つ。開くとホーム（設計は claude.ai の Project の `claude/my-planner-v2-spec.md`）
-- 右上の⚙で「設定」（バイトの時給・休憩の決まり、学期・時限の時刻、口座、カード、タグ）。値は `users/{uid}/settings/main`
+- 右上の⚙で「設定」（バイトの時給・休憩の説明と勤怠の実績、学期・時限の時刻、口座、カード、タグ）。値は `users/{uid}/settings/main`
 - **追加は「追加」タブだけで行う**（タスク・予定・お金・メモ。授業は 予定 →「📚 時間割」）。他の画面には追加ボタンを置かない
 - 他の画面では、項目を**長押し**（PCは右クリック）で「編集／削除」メニュー。普通に押しても何も起きない（タスクの完了チェックと、カレンダーの日付→スケジュールは例外）
 - 編集ダイアログと追加画面は同じフォーム（`#itemForm`、`#memoForm`）を使い、開くときに置き場所を移す
@@ -22,7 +22,8 @@
 - 横向き（高さ540px以下）では、ヒント・タブの文字を隠してスケジュールを大きくする
 - 予定は6色（blue/green/orange/red/purple/gray）。表示は `col-色` のクラスで色を付ける
 - ホーム: 上から 今日の予定（バイト・授業も）／期限の近いタスク（「すべてのタスク」で以前のタスク一覧を開く）／お金のひとこと（残高の合計・次の引き落とし・次の給料）
-- バイト: 予定の「バイト」の印（`job: true`、オレンジ・💼）。時給と休憩の決まり（「◯時間以上なら◯分」）は設定で1つだけ。日またぎ（終了が開始より前）。カレンダーの上に月の回数・時間・給料の見込み（深夜22〜翌5時は1.25倍、休憩は深夜以外から引く）。以前の `kind: "shift"` は開いたときに `migrateShifts()` でバイトの印に変え、時給・休憩は設定へ
+- バイト: 予定の「バイト」の印（`job: true`、オレンジ・💼）。日またぎ（終了が開始より前）。カレンダーの上に月の回数・時間・給料の見込み（深夜22〜翌5時は1.25倍、休憩は深夜以外から引く）。以前の `kind: "shift"` は開いたときに `migrateShifts()` でバイトの印に変える（入っていた時給・休憩の値は使わない）
+- **時給・休憩は手で入れない**（2026-12-18 変更。設計メモ2章）: 休憩は勤怠の実績のまま。実績のない先の予定は、実績のうち長さが一番近い勤務の休憩（同じなら新しいほう。実績がなければ0）＝`breakFor()`。時給は「入金済みの給料（`money/salary_YYYY-MM`, `planned: false`）÷ その対象月の実績の勤務時間（深夜は1.25倍）」を一番新しい給料から＝`wageInfo()`。最初の給料が入るまでは「見込みなし」（入金予定は `estimate: null`, `amount: 0` で作り、ホームのボタンから実際の額を入れる）。以前の `settings.wage`／`breaks` は使わない
 - 給料: 前月1日〜末のバイト分を25日（土日なら前の金曜）に滋賀銀行へ。給料日に見込み額で「予定の収入」（`money/salary_YYYY-MM`, `planned: true`）を自動で作り、ホームのボタンから実際の額を入れる（差の理由はメモ）。`settings.moneySince` より前の給料日は作らない。給料の見込みは、勤怠の実績がある日は実績で計算する
 - 勤怠の実績（会社の許可あり）: Cloud Functions の `kintaiWeekly`（毎週水曜5:20）と `kintai`（アプリから。`?op=status`／POST `?op=fetch` は1時間に1回／POST `?op=resume`）が、勤怠システム（COMPANY のスマホ版 `https://chhd-cws.company.works-hi.com/self-workflow/cws/mbl/`）の「期間勤怠実績一覧」を読み、`users/{uid}/kintai/{日付}` に保存。中身は `functions/kintai.js`、読み取りは `functions/kintai-parse.js`（アプリも `<script>` で読み、貼り付け取り込みに使う）
   - **塾（バイト先）に迷惑や疑念をかけない**: 1回は GET ログイン画面 → POST ログイン → GET メニュー → GET 一覧（今月）→（必要なら POST「←」で前の月）→ GET ログアウト だけ。ページの間は3秒。POST はログインと「←」だけで、打刻・日次勤怠エリア入力・期間提出・→ には触らない
@@ -30,6 +31,8 @@
   - 「←」は持ち主が例外として認めた。一覧のフォームだけに、ページの値＋「←」の押したときの値だけを送る。ボタンが見つからなければ送らない。1回だけ。前の月の一覧が返らなければ取れなかった扱い、提出・申請らしい画面なら止める
   - 前の週（月〜日）にバイトの予定がない、または全部確定済みなら取りにいかない。確定した日（確認済・最終承認済）は書き換えない
   - ログイン失敗・ページの形が読めない → 止めて通知（`system/kintai` の `stopped`）。くり返さない。再開は持ち主がアプリの設定から。通信の失敗は記録だけ
+  - 一覧ページ: 期間は hidden の `ki-date`・`ki-date2`（見出しが文字にないときはここから読む＝`termFromForm()`）。期間の切り替えは `ki-date-change`（前の期間・次の期間・日付指定）。`CSRFToken`・`@SID`・`@SQ` はページの値をそのまま送る。勤務の行はフォームの外（表・折りたたみ `collapsible_panel`）にあると思われる
+  - 取得のたびに勤怠ページの本文（文字・表や折りたたみの中身の最初・スクリプトの手がかり）を `system/kintai` の `listBody` に残し、アプリの設定に「勤怠ページの本文」として出す（行の形を確かめるため。持ち主から Claude に渡してもらう）。行が見つからないときは「勤務の行が見つかりませんでした」で止める
   - 前の月が取れなかったときは、アプリの設定に「ページの形」（個人情報なし）が出る。持ち主から受け取って直す。それまで前の月の分は貼り付け取り込み
   - **プランナーへの反映**（`syncKintai()`、アプリ側）: 働いた日（今日まで）は `events/kintai_日付`（`job: true`, `kintai: true`, `ksig`, `breakMin`。題名・色は予定していたバイトから）を作り、その日の予定していたバイトは `skip` に入れて「この日だけ」外す。働いていないと確定した日も予定していたバイトを外す。実績の予定を手で直しても、実績（`ksig`）が変わるまで上書きしない
   - ID・パスワードは Firebase のシークレット `KINTAI_ID`・`KINTAI_PASSWORD` だけ（関数の反映より先に登録が必要）。アプリ・Firestore・リポジトリ・チャットには置かない
@@ -148,14 +151,14 @@
 - `users/{uid}/memos/{id}`（メモ。以前はサブスクも）
   - `kind`: `"note"`（メモ）または `"sub"`（サブスク）／`title`（100字まで）／`body`（2000字まで）／`createdAt`, `updatedAt`
   - いまは `kind` は `"note"` だけ。以前のサブスク（`"sub"`）の `amount` などの項目が残っていることがあるが、使っていない
-- `users/{uid}/settings/main` … 設定（`wage`: 時給、`breaks`: [{ `h`: 何時間以上, `m`: 休憩の分 }]、`periods`: 時限の時刻 [{ `s`, `e` }]、`termStart`/`termEnd`: 学期、`tags`: タグ、`moneyInit`: 口座・カードの初期値を作ったか、`moneySince`: 家計簿を使い始めた日）
+- `users/{uid}/settings/main` … 設定（以前の `wage`・`breaks` は使わない。`periods`: 時限の時刻 [{ `s`, `e` }]、`termStart`/`termEnd`: 学期、`tags`: タグ、`moneyInit`: 口座・カードの初期値を作ったか、`moneySince`: 家計簿を使い始めた日）
 - `users/{uid}/classes/{id}` … 授業（`title`, `day`: 曜日0〜6, `period`: 時限1〜, `span`: 何コマ, `teacher`, `room`, `attend`: "must"/"free", `limit`: 休める回数, `grade`, `url`, `memo`, `termStart`/`termEnd`, `skip`: 休んだ日の配列）
 - `users/{uid}/accounts/{id}` … 口座（`name`, `kind`, `initial`: 使い始めの残高, `order`）。初期は `acc_shiga`, `acc_cash`, `acc_paypay`, `acc_famipay`
 - `users/{uid}/cards/{id}` … カード（`name`, `brand`, `closeDay`: 締め日（31＝月末）, `payDay`: 引き落とし日, `payMonths`: 1＝翌月／2＝翌々月, `payAccount`: 引き落とし口座, `cancel`: 解約予定, `quota`: 年のノルマ, `quotaStart`: ノルマの年の始まりの月, `bills`: { "YYYY-MM": 確定額 }）。**番号は保存しない**
 - `users/{uid}/money/{id}` … お金の記録（`type`: "expense"/"income"/"transfer"/"adjust", `date`, `amount`, `item`, `tag`, `from`/`to`: 口座かカード（{ `kind`: "account"/"card", `id` }）, `note`, `planned`: 予定の収入か, `estimate`: 給料の見込み, `auto`: 自動で作ったもの（"sub"/"salary"/"bill"）, `manual`: 金額を手で直したか）
 - `users/{uid}/subs/{id}` … サブスク（`name`, `amount`, `cycle`: "month"/"year", `dom`: 毎月の日, `pay`: 払うカード（{ `kind`, `id` }）, `tag`, `next`: 次の日）
 - `users/{uid}/kintai/{YYYY-MM-DD}` … 勤怠の実績（`date`, `label`: ｼﾌﾄ勤務／休日 など, `start`/`end`: "HH:MM"（勤務時間。なければ null）, `endNext`: 終わりが翌日, `workMin`: 実労働時間（分）, `status`: 承認状況, `final`: 確定したか, `src`: "auto"/"paste", `fetchedAt`）
-- `system/kintai` … 勤怠の取得の状態（`ownerUid`, `stopped`, `reason`, `diag`, `listShape`, `lastRun`, `lastOk`, `lastManual`, `lastError`, `lastSaved`）。サーバーだけが使う
+- `system/kintai` … 勤怠の取得の状態（`ownerUid`, `stopped`, `reason`, `diag`, `listShape`, `listBody`, `lastRun`, `lastOk`, `lastManual`, `lastError`, `lastSaved`）。サーバーだけが使う
 - `users/{uid}/alerts/{id}` … アプリが作る通知（`title`, `body`, `notify`, `at`, `offsets`）。サーバーが送る
 - `users/{uid}/tokens/{トークン}` … 通知を届ける端末の登録（`token`, `ua`, `updatedAt`）
 - `spaces/{ホストのuid}` … 共有スペース（`hostUid`, `name`, `createdAt`。Discord: `discordCode`, `discordCodeAt`: 連携コード／`discordGuild`: 連携したサーバーのID／`hostDiscordId`: /連携 した人。古い `inviteKey` は使っていない）

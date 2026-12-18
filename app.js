@@ -231,8 +231,8 @@ onAuthStateChanged(auth, (user) => {
   // 授業・口座・カード・お金の記録・サブスク・お知らせ
   for (const [name, setter] of [
     ["classes", (m) => { classes = m; }], ["accounts", (m) => { accounts = m; }], ["cards", (m) => { cards = m; }],
-    ["money", (m) => { money = m; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }],
-    ["kintai", (m) => { kintaiRec = m; scheduleKintaiSync(); }]
+    ["money", (m) => { money = m; wageMemo = null; }], ["subs", (m) => { subs = m; }], ["alerts", (m) => { alerts = m; }],
+    ["kintai", (m) => { kintaiRec = m; wageMemo = null; scheduleKintaiSync(); }]
   ]) {
     unsubs.push(onSnapshot(collection(db, "users", user.uid, name), (snap) => {
       const m = new Map();
@@ -620,13 +620,14 @@ function renderShiftSum(year, month) {
   box.hidden = js.length === 0;
   if (!js.length) return;
   box.textContent = "";
-  const worked = js.reduce((a, x) => a + x.worked, 0), pay = js.reduce((a, x) => a + x.pay, 0);
+  const worked = js.reduce((a, x) => a + x.worked, 0), pay = sumPay(js);
   const nAct = js.filter((x) => x.actual).length;
   const h = Math.floor(worked / 60), m = worked % 60;
   box.append(el("span", "sslabel", `${month + 1}月のバイト`), el("span", "ssval", `${js.length}回・${h}時間${m ? `${m}分` : ""}`),
-    el("span", "sspay", cfg.wage() == null ? "時給が未設定" : `見込み ${yen(pay)}`));
+    el("span", "sspay", estText(pay)));
   const pd = paydayOf(year, month + 1);
-  box.append(el("span", "ssnote", cfg.wage() == null ? "設定で時給と休憩を入れると、給料の見込みが出ます" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。${nAct ? `${nAct}回は勤怠の実績で計算。` : ""}深夜（22時〜翌5時）は1.25倍で計算`));
+  const wi = wageInfo();
+  box.append(el("span", "ssnote", wi.wage == null ? "最初の給料が入ると、実際の時給から見込みを出します" : `${pd.getMonth() + 1}/${pd.getDate()}に振り込み。${nAct ? `${nAct}回は勤怠の実績で計算。` : ""}時給は実績から約${yen(Math.round(wi.wage))}（${wi.month}月分の給料から）。深夜（22時〜翌5時）は1.25倍`));
 }
 
 function renderCalendar() {
@@ -2153,8 +2154,6 @@ const DEFAULT_TAGS = ["遊び", "外食", "課金", "食費", "交通", "日用�
 let settings = {};
 let settingsLoaded = false;
 const cfg = {
-  wage: () => (settings.wage == null || settings.wage === "" || !Number.isFinite(Number(settings.wage)) ? null : Number(settings.wage)),
-  breaks: () => (Array.isArray(settings.breaks) ? settings.breaks.filter((b) => b && Number(b.h) > 0 && Number(b.m) >= 0) : []),
   periods: () => (Array.isArray(settings.periods) && settings.periods.length ? settings.periods : DEFAULT_PERIODS),
   term: () => settings.term || {},
   tags: () => (Array.isArray(settings.tags) && settings.tags.length ? settings.tags : DEFAULT_TAGS)
@@ -2169,17 +2168,25 @@ const md = (key) => { const d = parseYmd(key); return `${d.getMonth() + 1}/${d.g
 const clampDay = (y, m, d) => Math.min(d, new Date(y, m + 1, 0).getDate()); // m は 0 始まり（12 以上でも次の年として扱える）
 const isWeekend = (d) => d.getDay() === 0 || d.getDay() === 6;
 
-// ---------- バイト（予定に「バイト」の印。時給・休憩は設定で1回だけ） ----------
+// ---------- バイト（予定に「バイト」の印。時給・休憩は手で入れず、実績から自動で出す） ----------
 const isJob = (e) => e.job === true || e.kind === "shift";
-// 休憩：「◯時間以上なら◯分」のうち、当てはまる一番長いもの
+// 休憩：まだ実績のない予定は、実績のうち長さが一番近い勤務の休憩を使う（同じくらいなら新しいほう。実績がなければ休憩なし）
 function breakFor(spanMin) {
-  let m = 0;
-  for (const b of cfg.breaks()) if (spanMin >= Number(b.h) * 60 && Number(b.m) > m) m = Number(b.m);
-  return m;
+  if (!KP) return 0;
+  const today = ymd(new Date());
+  let best = null;
+  for (const [day, r] of kintaiRec) {
+    if (day > today) continue;
+    const sh = KP.shiftOf(r);
+    if (!sh) continue;
+    const d = Math.abs(sh.span - spanMin);
+    if (!best || d < best.d || (d === best.d && day > best.day)) best = { d, day, b: sh.breakMin };
+  }
+  return best ? best.b : 0;
 }
-// 働いた時間と給料（深夜 22時〜翌5時 は 1.25倍。休憩は深夜以外の時間から引いたものとして計算）
-function jobPay(e, brk) {
-  if (!e.start || !e.end) return { worked: 0, night: 0, pay: 0 };
+// 働いた時間（深夜 22時〜翌5時。休憩は深夜以外の時間から引いたものとして計算）。wt は深夜を1.25倍にした分
+function jobMin(e, brk) {
+  if (!e.start || !e.end) return { worked: 0, night: 0, wt: 0 };
   const s = toMin(e.start), e0 = toMin(e.end);
   const end = e0 <= s ? e0 + 1440 : e0;
   const span = end - s;
@@ -2187,9 +2194,35 @@ function jobPay(e, brk) {
   let night = 0;
   for (const [a, b] of [[0, 300], [1320, 1740], [2760, 2880]]) night += Math.max(0, Math.min(end, b) - Math.max(s, a));
   night = Math.min(night, worked);
-  const wage = cfg.wage() || 0;
-  return { worked, night, pay: Math.round((wage * worked) / 60 + (wage * 0.25 * night) / 60) };
+  return { worked, night, wt: worked + 0.25 * night };
 }
+// 実際の時給：入金済みの給料 ÷ その給料の対象月（前の月）の実績の勤務時間（深夜は1.25倍として数える）。一番新しい給料から出す
+var wageMemo = null; // money・kintai が変わったら作り直す
+function wageInfo() {
+  if (wageMemo) return wageMemo;
+  wageMemo = { wage: null };
+  const sal = [...money].filter(([id, r]) => /^salary_\d{4}-\d{2}$/.test(id) && !r.planned && Number(r.amount) > 0).sort((a, b) => b[0].localeCompare(a[0]));
+  for (const [id, r] of sal) {
+    const [y, m] = id.slice(7).split("-").map(Number);
+    const tm = new Date(y, m - 2, 1); // 対象月（給料日の前の月）
+    const last = new Date(tm.getFullYear(), tm.getMonth() + 1, 0).getDate();
+    let wt = 0;
+    for (let d = 1; d <= last; d++) {
+      const k = kintaiOf(ymd(new Date(tm.getFullYear(), tm.getMonth(), d)));
+      if (k && k.shift) wt += jobMin(k.shift, k.shift.breakMin).wt;
+    }
+    if (wt > 0) { wageMemo = { wage: (Number(r.amount) * 60) / wt, month: tm.getMonth() + 1, year: tm.getFullYear(), amount: Number(r.amount) }; break; }
+  }
+  return wageMemo;
+}
+// 働いた時間と給料の見込み（時給がまだ出せないときは pay が null）
+function jobPay(e, brk) {
+  const r = jobMin(e, brk);
+  const w = wageInfo().wage;
+  return { ...r, pay: w == null ? null : Math.round((w * r.wt) / 60) };
+}
+const sumPay = (list) => (list.some((x) => x.pay == null) ? null : list.reduce((a, x) => a + x.pay, 0));
+const estText = (v) => (v == null ? "見込みなし" : `見込み ${yen(v)}`);
 // その月のバイト（繰り返しも1回ずつ数える）
 // 勤怠の実績（勤怠システムから取ったもの・貼り付けたもの）があれば、予定ではなく実績で数える
 function jobsIn(year, month) {
@@ -2283,19 +2316,9 @@ function migrateShifts() {
   if (!settingsLoaded || !eventsCol) return;
   const list = [...events].filter(([id, e]) => e.kind === "shift" && !migratingShift.has(id));
   if (!list.length) return;
-  const wage = list.map(([, e]) => e.wage).find((w) => w != null && w !== "");
-  const upd = {};
-  if (cfg.wage() == null && wage != null) upd.wage = Number(wage);
-  // 休憩：以前のシフトの休憩を「（そのシフトの長さ）以上なら◯分」として引きつぐ
-  const withBrk = list.map(([, e]) => e).find((e) => Number(e.breakMin) > 0 && e.start && e.end);
-  if (!cfg.breaks().length && withBrk) {
-    const s0 = toMin(withBrk.start), e0 = toMin(withBrk.end);
-    const span = (e0 <= s0 ? e0 + 1440 : e0) - s0;
-    upd.breaks = [{ h: Math.max(0.5, Math.floor(span / 30) / 2), m: Number(withBrk.breakMin) }];
-  }
+  // 以前のシフトに入っている時給・休憩の値は使わない（時給・休憩は実績から自動で出す）
   for (const [id] of list) migratingShift.add(id);
   setTimeout(() => {
-    if (Object.keys(upd).length) saveSettings(upd);
     for (const [id] of list) {
       updateDoc(doc(eventsCol, id), { job: true, kind: deleteField(), wage: deleteField(), breakMin: deleteField() })
         .catch(saveError).finally(() => migratingShift.delete(id));
@@ -2651,7 +2674,7 @@ function paydayOf(y, m) {
 function salaryEstimate(y, m) {
   const pm = new Date(y, m - 1, 1);
   const js = jobsIn(pm.getFullYear(), pm.getMonth());
-  return { n: js.length, pay: js.reduce((a, x) => a + x.pay, 0), worked: js.reduce((a, x) => a + x.worked, 0), month: pm.getMonth() + 1 };
+  return { n: js.length, pay: sumPay(js), worked: js.reduce((a, x) => a + x.worked, 0), month: pm.getMonth() + 1 };
 }
 const salaryId = (y, m) => `salary_${y}-${String(m + 1).padStart(2, "0")}`;
 function nextPayday() {
@@ -2699,7 +2722,7 @@ function runAuto() {
     updateDoc(doc(userCol("subs"), id), { next }).then(() => { autoBusy.delete("sub:" + id); scheduleAuto(); }, (e) => { saveError(e); setTimeout(() => autoBusy.delete("sub:" + id), 60000); });
   }
   // 給料の入金予定（見込み額）。まだ入金を入れていなければ、見込み額を新しくする
-  if (cfg.wage() != null) {
+  {
     const t = new Date();
     for (const off of [-1, 0, 1]) {
       const y = t.getFullYear(), m = t.getMonth() + off;
@@ -2710,10 +2733,11 @@ function runAuto() {
       const est = salaryEstimate(pd.getFullYear(), pd.getMonth());
       const id = salaryId(pd.getFullYear(), pd.getMonth());
       const r = money.get(id);
-      if (!r && est.pay > 0) {
-        autoSet(id, { type: "income", planned: true, estimate: est.pay, amount: est.pay, date: pdKey, to: { kind: "account", id: "acc_shiga" }, item: `給料（${est.month}月分）`, auto: "salary", createdAt: serverTimestamp() });
+      // 時給がまだ出せない（最初の給料が入る前）は、見込みなし（estimate: null、金額0）の入金予定にする
+      if (!r && est.n > 0) {
+        autoSet(id, { type: "income", planned: true, estimate: est.pay, amount: est.pay || 0, date: pdKey, to: { kind: "account", id: "acc_shiga" }, item: `給料（${est.month}月分）`, auto: "salary", createdAt: serverTimestamp() });
       } else if (r && r.planned && (r.estimate !== est.pay || r.date !== pdKey)) {
-        autoSet(id, { estimate: est.pay, amount: est.pay, date: pdKey });
+        autoSet(id, { estimate: est.pay, amount: est.pay || 0, date: pdKey });
       }
     }
   }
@@ -2920,7 +2944,7 @@ function fillMoneyForm(id, isSub) {
   const sal = r && r.auto === "salary";
   $("#mSalaryBox").hidden = !sal;
   if (sal) {
-    $("#mSalaryInfo").textContent = `見込み ${yen(r.estimate)}。振り込まれた金額と入金日を入れてください（見込みとの差：${yen((Number(r.amount) || 0) - (Number(r.estimate) || 0))}）`;
+    $("#mSalaryInfo").textContent = salaryInfoText(r, r.amount);
     $("#mNote").value = r.note || "";
   }
   setMoneyType(type === "adjust" ? "income" : type);
@@ -2930,12 +2954,19 @@ function openMoney(id, isSub) {
   mdl = { id, mode: "edit", type: "expense", sub: !!isSub };
   $("#moneyDialog").append($("#moneyForm"));
   fillMoneyForm(id, isSub);
+  const r0 = id && !isSub ? money.get(id) : null;
+  if (r0 && r0.auto === "salary" && r0.planned && !Number(r0.amount)) $("#mAmount").value = ""; // 見込みなしのときは空けておく
   $("#moneyDialog").showModal();
 }
 $("#mAmount").addEventListener("input", () => {
   const r = mdl.id && !mdl.sub ? money.get(mdl.id) : null;
-  if (r && r.auto === "salary") $("#mSalaryInfo").textContent = `見込み ${yen(r.estimate)}。振り込まれた金額と入金日を入れてください（見込みとの差：${yen((Number($("#mAmount").value) || 0) - (Number(r.estimate) || 0))}）`;
+  if (r && r.auto === "salary") $("#mSalaryInfo").textContent = salaryInfoText(r, $("#mAmount").value);
 });
+function salaryInfoText(r, amount) {
+  if (r.estimate == null) return "見込みなし（最初の給料なので、実際の時給はこの金額から出します）。振り込まれた金額と入金日を入れてください";
+  return `見込み ${yen(r.estimate)}。振り込まれた金額と入金日を入れてください（見込みとの差：${yen((Number(amount) || 0) - (Number(r.estimate) || 0))}）`;
+}
+
 $("#moneyCancel").onclick = () => $("#moneyDialog").close();
 $("#moneyDelete").onclick = () => {
   if (!mdl.id) return;
@@ -3281,11 +3312,11 @@ function renderHome() {
   }
   const pd = nextPayday();
   const est = salaryEstimate(pd.getFullYear(), pd.getMonth());
-  add(`次の給料日 ${dueLabel(ymd(pd))}`, cfg.wage() == null ? "設定で時給を入れると見込みが出ます" : `見込み ${yen(est.pay)}`);
+  add(`次の給料日 ${dueLabel(ymd(pd))}`, est.pay == null ? (est.n ? "見込みなし（最初の給料が入ると、実際の時給から出します）" : "バイトなし") : `見込み ${yen(est.pay)}`);
   mb.append(kv);
   for (const [id, r] of money) {
     if (r.auto !== "salary" || !r.planned || r.date > today) continue;
-    const b = el("button", "small primary wide", `${md(r.date)}の給料が入ったら、金額を入れる（見込み ${yen(r.estimate)}）`);
+    const b = el("button", "small primary wide", `${md(r.date)}の給料が入ったら、金額を入れる（${estText(r.estimate)}）`);
     b.type = "button";
     b.onclick = () => openMoney(id);
     mb.append(b);
@@ -3365,6 +3396,18 @@ function kintaiSection() {
     btns.append(rb);
   }
   sec.append(btns);
+  // 勤怠ページの本文（表・折りたたみの中の文字）。勤務の行の形を確かめるために Claude に渡す
+  if (kst && kst.listBody) {
+    const det = el("details", "kdiag");
+    det.append(el("summary", null, "勤怠ページの本文（勤務の行の形を Claude に渡す）"));
+    det.append(el("p", "hint", "一覧ページの文字と、表・折りたたみの中身の最初の部分です。名前など見せたくない文字があれば消してから、Claude に貼ってください。"));
+    const pre = el("pre", null, kst.listBody);
+    const cb = el("button", "small", "コピー");
+    cb.type = "button";
+    cb.onclick = () => navigator.clipboard.writeText(kst.listBody).then(() => toast("コピーしました"), () => toast("コピーできませんでした"));
+    det.append(cb, pre);
+    sec.append(det);
+  }
   const shape = kst && (kst.diag || kst.listShape);
   if (shape) {
     const det = el("details", "kdiag");
@@ -3453,26 +3496,14 @@ const DAY_OPTS = [...Array(31)].map((_, i) => [i + 1, i === 30 ? "31日（月末
 function renderSettings() {
   const box = $("#settingsBox");
   box.textContent = "";
-  // バイト
+  // バイト（時給・休憩は手で入れない。実績から自動で出す）
   const job = section("バイト（時給・休憩）");
   job.id = "set_job";
-  const wage = inp("number", cfg.wage() ?? "", { inputmode: "numeric", min: "0", max: "100000", placeholder: "例：1100" });
-  job.append(field("時給（円）", wage));
-  job.append(el("p", "hint", "休憩：◯時間以上なら◯分（当てはまる一番長いものを使います。深夜22時〜翌5時は1.25倍、休憩は深夜以外から引きます）"));
-  const brs = [...cfg.breaks(), {}, {}, {}].slice(0, 3);
-  const brIn = brs.map((b) => {
-    const row = el("div", "row3");
-    const h = inp("number", b.h ?? "", { inputmode: "decimal", min: "0", max: "24", step: "0.5", "aria-label": "何時間以上", placeholder: "時間" });
-    const m = inp("number", b.m ?? "", { inputmode: "numeric", min: "0", max: "300", step: "5", "aria-label": "休憩の分", placeholder: "分" });
-    row.append(h, el("span", null, "時間以上なら"), m, el("span", null, "分"));
-    job.append(row);
-    return [h, m];
-  });
-  job.append(saveBtn("バイトの設定を保存", () => {
-    const w = wage.value === "" ? null : Math.max(0, Math.min(100000, Math.round(Number(wage.value) || 0)));
-    const breaks = brIn.map(([h, m]) => ({ h: Number(h.value), m: Math.round(Number(m.value)) })).filter((b) => b.h > 0 && b.m >= 0);
-    saveSettings({ wage: w, breaks }).then(() => toast("バイトの設定を保存しました"));
-  }));
+  const wi = wageInfo();
+  job.append(el("p", null, wi.wage == null
+    ? "時給：まだ出せません（最初の給料の金額を入れると、その月の勤怠の実績から実際の時給を出します）。それまで給料の見込みは「見込みなし」です。"
+    : `時給：約${yen(Math.round(wi.wage))}（${wi.year}年${wi.month}月分の給料 ${yen(wi.amount)} ÷ その月の実績の勤務時間。深夜22時〜翌5時は1.25倍として数えます）`));
+  job.append(el("p", "hint", "休憩：勤怠の実績の休憩をそのまま使います。まだ実績のない予定は、実績のうち長さが一番近い勤務の休憩を使います（実績がなければ休憩なし）。"));
   box.append(job);
   box.append(kintaiSection());
   // 時間割

@@ -60,13 +60,17 @@
   // 文字（または HTML）を読み取る。
   // 返り値: { term: { start, end } | null, monthStatus, days: [{ date, label, start, end, endNext, workMin, status, final }] }
   // today（"YYYY-MM-DD"）は、見出しがないとき（一部だけ貼り付けたとき）の年を決めるのに使う
-  function parse(input, { today } = {}) {
+  // term: 見出しが文字にないとき（画面の部品の値から分かっているとき）の期間 { start, end }
+  function parse(input, { today, term: givenTerm } = {}) {
     let text = norm(/<\w[^>]*>/.test(String(input || "")) ? htmlToText(input) : input);
     const tm = text.match(TERM_RE);
     let term = null, baseY, baseM;
     if (tm) {
       term = { start: `${tm[1]}-${pad(tm[2])}-${pad(tm[3])}`, end: `${tm[4]}-${pad(tm[5])}-${pad(tm[6])}` };
       baseY = Number(tm[1]); baseM = Number(tm[2]);
+    } else if (givenTerm && givenTerm.start) {
+      term = givenTerm;
+      baseY = Number(givenTerm.start.slice(0, 4)); baseM = Number(givenTerm.start.slice(5, 7));
     }
     const heads = [];
     DAY_RE.lastIndex = 0;
@@ -77,7 +81,7 @@
       if (prev && /[\d/]/.test(prev)) continue;
       heads.push({ i: m.index, end: m.index + m[0].length, mo: Number(m[1]), d: Number(m[2]) });
     }
-    const monthStatus = tm ? firstStatus(text.slice(tm.index + tm[0].length, heads.length ? heads[0].i : undefined)) : null;
+    const monthStatus = firstStatus(text.slice(tm ? tm.index + tm[0].length : 0, heads.length ? heads[0].i : undefined));
     const t0 = today || new Date().toISOString().slice(0, 10);
     const ty = Number(t0.slice(0, 4)), tmo = Number(t0.slice(5, 7));
     const days = [];

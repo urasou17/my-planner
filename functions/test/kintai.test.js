@@ -280,5 +280,68 @@ const MENU = `<html><body><h1>メインメニュー</h1><ul><li><a href="MblActA
   assert.equal(res.status, 503);
   assert.equal(s.log.length, 0);
 
+  // ---------- 本物に近い形（見出しは部品の値だけ・勤務の行はフォームの外の折りたたみ・←は ki-date-change） ----------
+  const REAL = (y, m, rows, { noRows = false } = {}) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><script>$(function(){ $('.collapsible_panel').collapsible(); });</script></head><body>
+  <form method="post" action="MblActAttendanceRecordTermInfo@act=submit">
+    <input type="hidden" name="CSRFToken" value="c5f1e9a0b2"><input type="hidden" name="@SID" value="991"><input type="hidden" name="@SQ" value="7">
+    <input type="hidden" name="ki-date" value="${y}/${m}/1"><input type="hidden" name="ki-date2" value="${y}/${m}/${new Date(Date.UTC(y, m, 0)).getUTCDate()}">
+    <input type="hidden" name="ki-date-interval" value="1"><input type="hidden" name="min-date" value="2024/04/01"><input type="hidden" name="max-date" value="2027/03/31">
+    <button type="submit" name="ki-date-change" value="前の期間"><i class="icon-left"></i></button>
+    <button type="submit" name="ki-date-change" value="次の期間"><i class="icon-right"></i></button>
+    <button type="submit" name="ki-date-change" value="日付指定">日付指定</button>
+  </form>
+  ${noRows ? '<div id="list"></div>' : `<div class="collapsible_set">${rows.map((r) => `<div class="collapsible_panel"><h3>${r[0]}</h3><div class="body"><table><tr><th>勤務時間：</th><td>${r[1]}</td></tr><tr><th>実労働時間：</th><td>${r[2]}</td></tr><tr><th>承認状況：</th><td>${r[3]}</td></tr></table></div></div>`).join("")}</div>`}
+  </body></html>`;
+  const RDEC = REAL(2026, 12, [["12/3 (木)ｼﾌﾄ勤務", "当日18時00分～当日21時30分", "3時間30分", "確認済"], ["12/8 (火)ｼﾌﾄ勤務", "当日17時00分～当日20時00分", "3時間00分", "入力済"]]);
+  const RNOV = REAL(2026, 11, [["11/24 (火)ｼﾌﾄ勤務", "当日17時10分～当日21時40分", "4時間10分", "確認済"]]);
+  const rr = parse(RDEC);
+  assert.equal(rr.term, null); // 文字だけでは期間が分からない
+  const { termFromForm, bodyOf } = require("../kintai");
+  assert.deepEqual(termFromForm(RDEC), { start: "2026-12-01", end: "2026-12-31" });
+  const bo = bodyOf(RDEC);
+  assert.equal(bo.found.days, 2);
+  assert.ok(bo.blocks.some((b) => /collaps/.test(b.cls)) && bo.text.includes("12/3 (木)ｼﾌﾄ勤務") && bo.scriptHints.includes("collapsible"));
+  function realSite({ noRows = false } = {}) {
+    const log = [];
+    let session = null;
+    const html = (h, extra = {}) => ({ status: 200, headers: new Headers({ "content-type": "text/html; charset=UTF-8", ...extra }), arrayBuffer: async () => new TextEncoder().encode(h).buffer });
+    const fetch = async (url, opt) => {
+      const path = new URL(url).pathname.replace("/self-workflow/cws/mbl/", "");
+      const body = opt.body ? Object.fromEntries(new URLSearchParams(opt.body)) : null;
+      log.push({ method: opt.method, path, body });
+      if (path === "") return html(LOGIN, { "set-cookie": "JSESSIONID=s1; Path=/" });
+      if (path === "MblActLogin@act=submit") { session = "s2"; return { status: 302, headers: new Headers({ location: "Menu-1", "set-cookie": "JSESSIONID=s2; Path=/" }), arrayBuffer: async () => new ArrayBuffer(0) }; }
+      if (!(opt.headers.Cookie || "").includes(session || "x")) return html(LOGIN);
+      if (path === "Menu-1") return html(MENU);
+      if (path === "MblActAttendanceRecordTermInfo") return html(noRows ? REAL(2026, 12, [], { noRows: true }) : RDEC);
+      if (path === "MblActAttendanceRecordTermInfo@act=submit") return html(body["ki-date-change"] === "前の期間" && body.CSRFToken === "c5f1e9a0b2" && body["@SID"] === "991" ? RNOV : RDEC);
+      if (path === "MblActLogout") return html(LOGIN);
+      return { status: 404, headers: new Headers(), arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    return { fetch, log };
+  }
+  clock = Date.parse("2026-12-09T10:00:00+09:00");
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = realSite();
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.deepEqual(res.json.result.months.sort(), ["2026-11", "2026-12"], JSON.stringify(res.json));
+  assert.equal(db.data.get("users/owner/kintai/2026-12-08").start, "17:00");
+  assert.equal(db.data.get("users/owner/kintai/2026-11-24").final, true);
+  const pp = s.log.find((x) => x.path === "MblActAttendanceRecordTermInfo@act=submit").body;
+  assert.equal(pp["ki-date-change"], "前の期間"); // 押したのは←だけ
+  assert.ok(pp.CSRFToken && pp["@SID"] && pp["@SQ"] && pp["ki-date"] === "2026/12/1");
+  assert.ok(JSON.parse(res.json.listBody).text.includes("12/3 (木)"));
+  // 行がページに入っていない（あとから読み込む形）なら、本文を残して止める
+  db = fakeDb(); db.data.set("system/kintai", { ownerUid: "owner" });
+  s = realSite({ noRows: true });
+  k = createKintai({ db, FieldValue, fetch: s.fetch, sleep, now: () => clock, secrets: () => ({ id: "id1", password: "pw" }), notify, log: quiet });
+  res = await k.handle({ op: "fetch" }, "Bearer tokOwner", "POST", verify);
+  assert.equal(res.json.stopped, true);
+  assert.match(res.json.reason, /勤務の行が見つかりません/);
+  const lb = JSON.parse(res.json.listBody);
+  assert.equal(lb.found.days, 0);
+  assert.ok(lb.scriptHints.includes("collapsible"));
+
   console.log("kintai.test.js: OK");
 })().catch((e) => { console.error(e); process.exit(1); });

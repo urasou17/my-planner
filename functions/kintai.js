@@ -9,7 +9,7 @@
 // - 失敗してもその場でくり返さない。ログインに失敗したら自動の取得を止めて知らせる（アカウントのロックを防ぐ）。
 //   ページの形が変わって読めないときも止めて知らせる。再開は持ち主がアプリで行う
 // ID・パスワードはサーバーの秘密の値（KINTAI_ID / KINTAI_PASSWORD）にだけ置く。ここに書かない。
-const { parse } = require("./kintai-parse");
+const { parse, htmlToText } = require("./kintai-parse");
 const { occursOn } = require("./lib");
 
 const BASE = "https://chhd-cws.company.works-hi.com/self-workflow/cws/mbl/";
@@ -81,6 +81,46 @@ function shapeOf(html, url) {
   const fnCalls = [...new Set((html.match(/\b(?:on\w+)="[^"]{0,160}"/gi) || []).slice(0, 20))];
   const title = (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || "";
   return { url: String(url || "").replace(BASE, ""), title: title.slice(0, 40), forms: fs, scripts, handlers: fnCalls };
+}
+
+// 勤怠ページの本文（表・折りたたみの中の文字）。勤務の行の形を確かめるために、持ち主から Claude に渡してもらう
+function bodyOf(html) {
+  const body = (String(html).match(/<body\b[^>]*>([\s\S]*)<\/body>/i) || [null, String(html)])[1];
+  const clean = (h) => htmlToText(h).replace(/[\ue000-\uf8ff]/g, "").split("\n").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+  const blocks = [];
+  // 表と、折りたたみの枠（class に collapsible を含むもの）の中身を、最初のいくつかだけ
+  const re = /<(table|div|section|li|ul|dl)\b([^>]*)>/gi;
+  let m;
+  while ((m = re.exec(body)) && blocks.length < 4) {
+    const tag = m[1].toLowerCase();
+    const cls = (m[2].match(/class\s*=\s*["']([^"']*)["']/i) || [])[1] || "";
+    if (tag !== "table" && !/collaps|panel|list|record|day/i.test(cls)) continue;
+    const inner = body.slice(m.index, m.index + 3000);
+    blocks.push({ tag, cls: cls.slice(0, 60), html: inner.replace(/\s+/g, " ").slice(0, 900) });
+    re.lastIndex = m.index + 3000;
+  }
+  const inline = (String(html).match(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi) || []).join("\n");
+  const hints = [...new Set(inline.match(/Mbl\w+|[\w/.-]+\.(?:json|do|action)\b|\$\.(?:ajax|post|get)|\bfetch\(|XMLHttpRequest|collapsible\w*/g) || [])].slice(0, 30);
+  const r = parse(html);
+  return { found: { term: !!r.term, days: r.days.length, tables: (body.match(/<table\b/gi) || []).length, collapsible: (body.match(/collapsible/gi) || []).length }, text: clean(body).slice(0, 5000), blocks, scriptHints: hints };
+}
+// 画面の部品（hidden の値）から期間を読む（ki-date・ki-date2 など。見出しが文字にないとき用）
+function termFromForm(html) {
+  const vals = {};
+  for (const f of forms(html)) for (const x of f.fields) if (x.name) vals[x.name] = x.value;
+  const dt = (v) => {
+    const m = String(v || "").match(/(\d{4})[/-]?(\d{1,2})[/-]?(\d{1,2})/);
+    return m ? `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}` : null;
+  };
+  const a = dt(vals["ki-date"]), b = dt(vals["ki-date2"]);
+  if (!a) return null;
+  if (b && b >= a) return { start: a, end: b };
+  const [y, mo] = a.split("-").map(Number);
+  return { start: a, end: `${y}-${String(mo).padStart(2, "0")}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, "0")}` };
+}
+function parsePage(html, today) {
+  const t = termFromForm(html);
+  return parse(html, { today, term: t || undefined });
 }
 
 // ---------- 通信（クッキーを覚え、転送は自分でたどる） ----------
@@ -180,8 +220,9 @@ async function fetchMonths({ fetch, sleep, id, password, months, thisMonth }) {
   let loggedIn = true;
   try {
     let list = await c.page(LIST);
-    let r = parse(list.html, { today: `${thisMonth}-01` });
-    if (!r.term || !r.days.length) throw new KintaiError("shape", "期間勤怠実績一覧の形が読み取れませんでした。", shapeOf(list.html, list.url));
+    out._body = bodyOf(list.html); // 勤怠ページの本文（行の形を確かめる用）
+    let r = parsePage(list.html, `${thisMonth}-01`);
+    if (!r.term || !r.days.length) throw new KintaiError("shape", r.term ? "期間勤怠実績一覧に、日ごとの勤務の行が見つかりませんでした。" : "期間勤怠実績一覧の形が読み取れませんでした。", { ...shapeOf(list.html, list.url), body: out._body });
     out[monthOf(r.term.start)] = r;
     out._shape = shapeOf(list.html, list.url); // 一覧ページの形（個人情報なし。前の月に対応するときに使う）
     if (months.some((m) => m !== monthOf(r.term.start))) {
@@ -202,8 +243,11 @@ async function fetchMonths({ fetch, sleep, id, password, months, thisMonth }) {
 async function gotoPrev(c, list, curStart) {
   const want = prevMonth(monthOf(curStart));
   const f = forms(list.html).find((x) => /MblActAttendanceRecordTermInfo/.test(new URL(x.action || list.url, list.url).pathname));
-  const isPrev = (x) => /^[←<＜«‹]$/.test((x.text || x.value || "").trim()) || /(^|[\s_-])(prev|previous|before|back|left)([\s_-]|$)|prev/i.test(`${x.name} ${x.id} ${x.cls} ${x.onclick}`);
-  const btn = f && f.fields.find((x) => ["button", "input"].includes(x.tag) && isPrev(x));
+  const isPrev = (x) => /^[←<＜«‹]$/.test((x.text || x.value || "").trim()) || /前の?期間|前月|前へ/.test(`${x.text} ${x.value}`) || /(^|[\s_-])(prev|previous|before|back|left)([\s_-]|$)|prev/i.test(`${x.value} ${x.id} ${x.cls} ${x.onclick}`);
+  const btns = f ? f.fields.filter((x) => ["button", "input"].includes(x.tag) && !["hidden", "text", "password", "checkbox", "radio"].includes(x.type)) : [];
+  // 期間の切り替えのボタン（ki-date-change：前の期間・次の期間・日付指定）。前の期間らしいもの、なければその組の最初（画面の左＝←）
+  const group = btns.filter((x) => x.name === "ki-date-change");
+  const btn = btns.find((x) => isPrev(x) && (!group.length || x.name === "ki-date-change")) || (group.length && !group.some(isPrev) ? group[0] : null);
   if (!f || !btn) return { result: null, diag: shapeOf(list.html, list.url) };
   const values = {};
   // onclick の中の「document.f.xxx.value = 'yyy'」「$('#xxx').val('yyy')」を、押したときと同じように反映
@@ -215,7 +259,7 @@ async function gotoPrev(c, list, curStart) {
   if (/提出しました|申請しました|承認依頼を|送信しました/.test(pg.html)) {
     throw new KintaiError("shape", "前の月を開こうとしたら、提出・申請のような画面が出たので止めました。勤怠システムで中身を確かめてください。", shapeOf(pg.html, pg.url));
   }
-  const r = parse(pg.html, { today: `${want}-01` });
+  const r = parsePage(pg.html, `${want}-01`);
   if (r.term && monthOf(r.term.start) === want && r.days.length) return { result: r };
   return { result: null, diag: shapeOf(list.html, list.url) };
 }
@@ -286,7 +330,9 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
     return n;
   }
   async function stop(uid, reason, diag) {
-    await stRef.set({ stopped: true, reason, diag: diag ? JSON.stringify(diag).slice(0, 6000) : null, stoppedAt: FieldValue.serverTimestamp() }, { merge: true });
+    const body = diag && diag.body ? diag.body : null;
+    if (body) { diag = { ...diag }; delete diag.body; }
+    await stRef.set({ stopped: true, reason, diag: diag ? JSON.stringify(diag).slice(0, 6000) : null, ...(body ? { listBody: JSON.stringify(body, null, 1).slice(0, 9000) } : {}), stoppedAt: FieldValue.serverTimestamp() }, { merge: true });
     if (notify && uid) { try { await notify(uid, "勤怠の自動取得を止めました", `${reason} アプリの設定（バイト）から再開できます。`); } catch (e) { log.error(e); } }
   }
   // 1回分を実行する（manual: 「今すぐ取得」）
@@ -320,7 +366,8 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
       const n = await save(uid, results, today);
       const upd = { lastOk: FieldValue.serverTimestamp(), lastError: results._prevError ? results._prevError.message : null, lastSaved: n,
         months: Object.keys(results).filter((k) => !k.startsWith("_")), diag: results._prevError && results._prevError.diag ? JSON.stringify(results._prevError.diag).slice(0, 6000) : null,
-        listShape: results._shape ? JSON.stringify(results._shape).slice(0, 6000) : null };
+        listShape: results._shape ? JSON.stringify(results._shape).slice(0, 6000) : null,
+        listBody: results._body ? JSON.stringify(results._body, null, 1).slice(0, 9000) : null };
       await stRef.set(upd, { merge: true });
       return { ok: true, saved: n, months: upd.months, warn: upd.lastError || null };
     } catch (e) {
@@ -365,7 +412,7 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
     const s = await state();
     const t = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : typeof v === "number" ? v : null);
     return {
-      stopped: !!s.stopped, reason: s.reason || null, diag: s.diag || null, listShape: s.listShape || null,
+      stopped: !!s.stopped, reason: s.reason || null, diag: s.diag || null, listShape: s.listShape || null, listBody: s.listBody || null,
       lastRun: t(s.lastRun), lastOk: t(s.lastOk), lastManual: t(s.lastManual), lastError: s.lastError || null,
       lastSaved: s.lastSaved ?? null, months: s.months || [], hasSecret: (() => { const x = secrets(); return !!(x.id && x.password); })()
     };
@@ -373,5 +420,5 @@ function createKintai({ db, FieldValue, fetch, sleep = (ms) => new Promise((r) =
   return { run, handle, isOwner, publicState };
 }
 
-module.exports = { createKintai, fetchMonths, forms, shapeOf, weekPlan, KintaiError, BASE, UA };
+module.exports = { createKintai, fetchMonths, forms, shapeOf, bodyOf, termFromForm, weekPlan, KintaiError, BASE, UA };
 
