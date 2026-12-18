@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, addDoc, setDoc, getDoc, updateDoc, deleteDoc, deleteField, onSnapshot, serverTimestamp, Timestamp
+  collection, doc, addDoc, setDoc, getDoc, getDocFromServer, getDocsFromServer, updateDoc, deleteDoc, deleteField, onSnapshot, serverTimestamp, Timestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import {
   getMessaging, getToken, onMessage, isSupported as messagingSupported
@@ -3516,9 +3516,87 @@ function sel(options, value) {
 }
 function saveBtn(text, fn) { const b = el("button", "small primary", text); b.type = "button"; b.onclick = fn; return b; }
 const DAY_OPTS = [...Array(31)].map((_, i) => [i + 1, i === 30 ? "31日（月末）" : `${i + 1}日`]);
+// ---------- 自分用のデータを書き出す（Discord だけにする前の控え） ----------
+// users/{uid} の下にあるもの（クライアントからは下の集まりを一覧できないので、使ってきた名前を全部並べる）
+const EXPORT_COLS = ["tasks", "events", "memos", "settings", "classes", "accounts", "cards", "money", "subs", "kintai", "alerts", "tokens"];
+const EXPORT_NAMES = {
+  tasks: "タスク", events: "予定・バイト", memos: "メモ", settings: "設定", classes: "授業", accounts: "口座",
+  cards: "カード", money: "お金の記録", subs: "サブスク", kintai: "勤怠の実績", alerts: "通知（お知らせ）", tokens: "通知を届ける端末"
+};
+// Firestore の値を JSON にできる形へ（日時は ISO の文字列に）
+function toPlain(v) {
+  if (v === null || v === undefined) return null;
+  if (v instanceof Timestamp) return { __time: v.toDate().toISOString() };
+  if (Array.isArray(v)) return v.map(toPlain);
+  if (typeof v === "object") {
+    if (typeof v.toDate === "function") return { __time: v.toDate().toISOString() };
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = toPlain(v[k]);
+    return o;
+  }
+  return v;
+}
+async function exportMyData() {
+  const uid = currentUser.uid;
+  // サーバーから読む（端末に残った古い控えではなく、今の中身）
+  const out = { exportedAt: new Date().toISOString(), app: "my-planner", uid, root: null, counts: {}, data: {} };
+  const root = await getDocFromServer(doc(db, "users", uid));
+  if (root.exists()) out.root = toPlain(root.data());
+  for (const name of EXPORT_COLS) {
+    const snap = await getDocsFromServer(collection(db, "users", uid, name));
+    const m = {};
+    snap.forEach((d) => { m[d.id] = toPlain(d.data()); });
+    out.data[name] = m;
+    out.counts[name] = snap.size;
+  }
+  return out;
+}
+function exportSection() {
+  const sec = section("自分用のデータを書き出す");
+  sec.id = "set_export";
+  sec.append(el("p", "hint", "タスク・予定・バイト・授業・お金・メモ・勤怠の記録など、自分用のデータを全部1つのファイル（JSON）に保存します。共有スペース（日程調整・共有メモ）は入りません。"));
+  const result = el("div", "export-result");
+  const b = saveBtn("書き出す", async () => {
+    b.disabled = true;
+    result.textContent = "読み込み中…";
+    try {
+      const out = await exportMyData();
+      const json = JSON.stringify(out, null, 2);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      a.href = url;
+      a.download = `my-planner-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      result.textContent = "";
+      let total = 0;
+      result.append(el("p", null, `書き出しました（${a.download}）。件数：`));
+      const ul = el("ul", "export-counts");
+      for (const name of EXPORT_COLS) {
+        total += out.counts[name];
+        ul.append(el("li", null, `${EXPORT_NAMES[name]}：${out.counts[name]}件`));
+      }
+      result.append(ul, el("p", null, `合計 ${total}件。ファイルを開いて、件数が合っているか確かめてください。`));
+    } catch (e) {
+      console.error(e);
+      result.textContent = "書き出せませんでした。通信を確かめて、もう一度押してください。";
+    } finally {
+      b.disabled = false;
+    }
+  });
+  sec.append(b, result);
+  return sec;
+}
+
 function renderSettings() {
   const box = $("#settingsBox");
   box.textContent = "";
+  box.append(exportSection());
   // バイト（時給は時給1〜4の値だけ。どの時間がどの時給かと休憩は、勤怠の実績から自動で出す）
   const job = section("バイト（時給・休憩）");
   job.id = "set_job";
