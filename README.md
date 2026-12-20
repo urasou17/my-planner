@@ -18,7 +18,7 @@ Discord で使う **日程調整と共有メモ** です。ホスト（持ち主
 4. **アクセス制限を設定する**: Firestore Database の「ルール」タブに、このリポジトリの `firestore.rules` の中身を貼り付けて「公開」
 
 ## Discord 連携の設定（最初に1回だけ）
-ほかの人は、Discord のチャット上のボタンで ○△× とメモを使います。
+ほかの人は、Discord のチャット上のボタンで ○△ とメモを使います。
 
 1. **Discord のアプリを作る**: https://discord.com/developers/applications →「New Application」→ 名前（例: my-planner）→ 作成
 2. **公開してよい値を2つ控える**: 「General Information」の **Application ID** と **Public Key**（どちらも秘密ではない）→ `functions/discord-config.js` に入れて公開する（Claude に伝えれば入れてくれる）
@@ -34,7 +34,7 @@ Discord で使う **日程調整と共有メモ** です。ホスト（持ち主
 - 「Installation」の「Public Bot」はオフにしておくと、ほかの人が勝手にサーバーへ追加できなくなります（追加されても、連携していないサーバーでは何もできません）
 
 ## Discord の中でカレンダーを開く（アクティビティ）の設定（最初に1回だけ）
-「/日程」のパネルの「📅 カレンダーで開く」から、アプリと同じカレンダー（タップ・なぞって○△×）とメモを Discord の中で使えます。
+「/日程」のパネルの「📅 カレンダーで開く」から、アプリと同じカレンダー（タップ・なぞって○△）とメモを Discord の中で使えます。
 
 1. **アクティビティを有効にする**: Developer Portal → 自分のアプリ → 左の「Activities」→「Settings」→「Enable Activities」をオン
 2. **URL Mappings（中継の行き先）を2つ登録する**: 「Activities」→「URL Mappings」
